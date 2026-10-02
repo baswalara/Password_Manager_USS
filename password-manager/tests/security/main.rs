@@ -1,7 +1,7 @@
 //! Adversarial security test suite.
 //!
 //! Each test maps to a threat (T#) and security requirement (SR-###) from
-//! `docs/threat-model.md` and `docs/security-requirements.md`.
+//! `docs/security/threat-model.md` and `docs/security/security-requirements.md`.
 
 mod bridge_access;
 mod file_attacks;

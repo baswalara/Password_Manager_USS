@@ -24,3 +24,6 @@ password-manager/tests/e2e/screenshots/
 *.aegisbackup
 password-manager/tests/fuzz/corpus/
 password-manager/tests/fuzz/artifacts/
+
+# Python bytecode
+__pycache__/

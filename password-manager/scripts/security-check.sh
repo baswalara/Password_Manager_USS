@@ -23,6 +23,27 @@ run() {
 run "Rust formatting"                cargo fmt --all --check
 run "Rust lints (clippy, deny warnings)" cargo clippy --workspace --all-targets -- -D warnings
 run "Rust unit, integration, security & fuzz tests" cargo test --workspace --quiet
+
+windows_check() {
+  # Compiles and lints the whole workspace (incl. the Windows-only crate
+  # aegis-winsys, named-pipe bridge and process hardening) for Windows.
+  # Needs: rustup target add x86_64-pc-windows-msvc, and llvm-rc (LLVM).
+  local target=x86_64-pc-windows-msvc rc sidecar created=0 status
+  if ! rustup target list --installed 2>/dev/null | grep -qx "$target"; then
+    echo "skipped: rustup target add $target"; return 0
+  fi
+  rc="$(command -v llvm-rc || ls /usr/lib/llvm-*/bin/llvm-rc 2>/dev/null | sort -V | tail -n1)"
+  if [ -z "$rc" ]; then echo "skipped: llvm-rc not found (install llvm)"; return 0; fi
+  # tauri-build insists that the sidecar exists; an empty placeholder is
+  # enough for type-checking (it is git-ignored and removed again).
+  sidecar="apps/desktop/src-tauri/binaries/aegis-native-host-$target.exe"
+  if [ ! -e "$sidecar" ]; then mkdir -p "$(dirname "$sidecar")"; : > "$sidecar"; created=1; fi
+  PATH="$(dirname "$rc"):$PATH" cargo clippy --quiet --target "$target" --workspace --all-targets -- -D warnings
+  status=$?
+  [ "$created" -eq 1 ] && rm -f "$sidecar"
+  return "$status"
+}
+run "Windows build check (clippy, x86_64-pc-windows-msvc)" windows_check
 if command -v cargo-audit >/dev/null 2>&1; then
   run "Rust dependency advisories (cargo audit)" cargo audit --deny warnings
 else
@@ -48,9 +69,9 @@ secret_scan() {
 run "Secret scan" secret_scan
 
 unsafe_scan() {
-  # `unsafe` is allowed only in the two audited OS-integration modules.
+  # `unsafe` is allowed only in the three audited OS-integration modules.
   local hits
-  hits=$(grep -rln --include='*.rs' -E '\bunsafe\s*\{' crates apps tests | grep -vE 'apps/desktop/src-tauri/src/platform.rs|crates/native-host/src/main.rs' || true)
+  hits=$(grep -rln --include='*.rs' -E '\bunsafe\s*\{' crates apps tests | grep -vE 'apps/desktop/src-tauri/src/platform.rs|crates/native-host/src/main.rs|crates/winsys/src/lib.rs' || true)
   if [ -n "$hits" ]; then echo "unexpected unsafe code in: $hits"; return 1; fi
 }
 run "Unsafe code confined to audited modules" unsafe_scan

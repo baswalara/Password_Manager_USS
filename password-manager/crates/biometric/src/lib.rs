@@ -81,6 +81,10 @@ but it has no secure hardware service that releases a stored key only after that
 vault key in the login keyring would let any program running as you read it without a fingerprint, \
 so Aegis Vault uses your master password only.";
 
+const WINDOWS_REASON: &str = "Windows Hello unlock is not available in this version. A safe \
+implementation needs a TPM-backed Windows Hello key that releases the vault key only after the face, \
+fingerprint or PIN check; until that is built and tested, Aegis Vault uses your master password only.";
+
 const OTHER_REASON: &str = "Biometric unlock is not available in this build. Your master password \
 is the only way to unlock the vault.";
 
@@ -88,6 +92,8 @@ is the only way to unlock the vault.";
 pub fn platform_provider() -> Box<dyn BiometricProvider> {
     if cfg!(target_os = "linux") {
         Box::new(UnavailableProvider { reason: LINUX_REASON })
+    } else if cfg!(windows) {
+        Box::new(UnavailableProvider { reason: WINDOWS_REASON })
     } else {
         Box::new(UnavailableProvider { reason: OTHER_REASON })
     }

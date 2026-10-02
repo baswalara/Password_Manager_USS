@@ -3,13 +3,13 @@
 ## Components and trust boundaries
 
 ```
-┌────────────────────────── Desktop app process (Rust, non-dumpable) ───────────────────────────┐
+┌──────────────────── Desktop app process (Rust, non-dumpable / ACL-protected) ──────────────────┐
 │                                                                                                 │
 │  Tauri shell (apps/desktop/src-tauri)                                                           │
 │   ├─ commands.rs     39 typed IPC commands (allow-listed in capabilities/main.json)              │
 │   ├─ monitor.rs      auto-lock: idle · suspend · screen lock · minimise; bridge on/off            │
-│   ├─ bridge_server   Unix socket, SO_PEERCRED + peer-exe check, rate limit, approvals            │
-│   └─ platform.rs     PR_SET_DUMPABLE=0, RLIMIT_CORE=0, boot-time clock (only `unsafe` code)      │
+│   ├─ bridge_server   Unix socket / named pipe, same-user + peer-exe check, rate limit, approvals │
+│   └─ platform.rs     hardening, clocks, screen lock (Windows calls in crates/winsys)            │
 │                                                                                                 │
 │  Security core (crates/)                                                                         │
 │   core ── lock state machine, transactional mutations, re-keying, reports, bridge policy        │
@@ -17,8 +17,9 @@
 │   vault ─ format (versioned, authenticated, padded), validation, atomic storage                  │
 │   crypto  Argon2id · HKDF-SHA256 · XChaCha20-Poly1305 · OS CSPRNG · zeroizing secret types        │
 │   password · totp · backup/CSV · clipboard · biometric · ipc (DTOs, origins, bridge protocol)    │
+│   winsys  audited Windows system calls (process ACL, owner-only pipe, clocks, input desktop)    │
 └───────────────▲─────────────────────────────────────────────────▲───────────────────────────────┘
-                │ Tauri IPC (JSON, ACL-checked)                    │ Unix socket (one JSON line)
+                │ Tauri IPC (JSON, ACL-checked)                    │ Unix socket / named pipe (JSON line)
 ┌───────────────┴──────────────┐                    ┌──────────────┴────────────────┐
 │ Webview: React UI (untrusted) │                    │ aegis-native-host (no secrets) │
 │ strict CSP, no plugins,       │                    └──────────────▲────────────────┘
@@ -106,8 +107,11 @@ and stops the bridge socket.
 2. `chrome.runtime.sendNativeMessage` starts `aegis-native-host` (Chrome checks
    `allowed_origins`; the host re-checks the caller origin argument).
 3. The host validates the message (closed enum, ≤ 16 KiB) and connects to
-   `$XDG_RUNTIME_DIR/aegis-vault/bridge.sock` after verifying the listener's uid.
-4. The desktop app verifies the peer (same uid, executable = its own sibling `aegis-native-host`),
+   `$XDG_RUNTIME_DIR/aegis-vault/bridge.sock` after verifying the listener's uid (Linux), or to
+   `\\.\pipe\aegis-vault-bridge-<user SID>` with identification-only impersonation after
+   verifying that the pipe server is the `aegis-vault.exe` next to the host (Windows).
+4. The desktop app verifies the peer (same user – kernel `SO_PEERCRED` on Linux, the pipe's
+   owner-only ACL on Windows – and executable = its own sibling `aegis-native-host`),
    rate-limits, parses strictly, and – for anything that reveals data – asks the user
    "Allow `https://site` to …" in the desktop window (deny is default; 60 s timeout).
 5. Listing returns titles/usernames of credentials whose URL matches the origin **exactly**
@@ -117,6 +121,23 @@ and stops the bridge socket.
 7. The socket exists only while the vault is unlocked and the setting is enabled; approvals
    expire when the vault locks.
 
+## Platform layer
+
+| Concern | Linux | Windows (`crates/winsys`) | macOS |
+|---------|-------|---------------------------|-------|
+| Memory scraping by same-user processes | `PR_SET_DUMPABLE=0` | Protected process DACL: SYSTEM full, own user only `SYNCHRONIZE`, `PROCESS_QUERY_LIMITED_INFORMATION`, `PROCESS_TERMINATE` – no `PROCESS_VM_READ/WRITE/OPERATION`, `CREATE_THREAD`, `DUP_HANDLE` | `PT_DENY_ATTACH` (release builds) |
+| Crash dumps | `RLIMIT_CORE=0` | `WerSetFlags(NOHEAP)`, no crash dialog | `RLIMIT_CORE=0` |
+| DLL / code injection | – | `ProcessExtensionPointDisablePolicy`, `ProcessImageLoadPolicy` (no remote, no low-label images) | – |
+| Suspend detection | `CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC` | `GetTickCount64` vs `QueryUnbiasedInterruptTime` | `CLOCK_MONOTONIC` vs `mach_absolute_time` |
+| Screen lock | logind `LockedHint` | input desktop is not `Default` (lock screen, secure desktop) | not detected |
+| Bridge transport | Unix socket 0600 in 0700 runtime dir, `SO_PEERCRED`, `/proc/<pid>/exe` | named pipe, ACL = owner SID, `PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_FIRST_PIPE_INSTANCE` + one idle instance always held, client/server process image checked both ways, `SECURITY_IDENTIFICATION`, 5 s request watchdog | not available |
+| Vault directory | `~/.local/share/<id>` (0700/0600) | `%LOCALAPPDATA%\<id>\vault` (owner-only profile ACL, non-roaming) | `~/Library/Application Support/<id>` |
+
+`unsafe` code is confined to `apps/desktop/src-tauri/src/platform.rs` (Linux/macOS),
+`crates/native-host/src/main.rs` (Linux peer credentials) and `crates/winsys/src/lib.rs`
+(Windows); `scripts/security-check.sh` fails if it appears anywhere else, and lints the whole
+workspace for the Windows target as well.
+
 ## Biometric unlock (SR-013)
 
 Biometric unlock is only meaningful if the OS releases a stored key *exclusively* after a
@@ -125,13 +146,16 @@ Secure Enclave). Linux has fingerprint verification (fprintd) but no such key re
 DEK in the login keyring would let any program of the user read it without a fingerprint. The
 original prototype "unlocked" after an unverified WebAuthn call in the UI – a complete bypass.
 The project therefore implements a `BiometricProvider` interface and a Linux provider that
-reports itself unavailable with an explanation, rather than shipping security theatre.
+reports itself unavailable with an explanation, rather than shipping security theatre. On
+Windows a Windows Hello (TPM-backed key credential) provider is possible but not yet
+implemented; the Windows build also reports "unavailable" with its own explanation.
 
 ## Memory hygiene
 
 * `SecretKey` (boxed, zeroized on drop), `SecretString`, `Zeroizing` buffers for plaintext,
   decrypted payloads, normalised passwords and decoded TOTP seeds.
 * The decrypted `VaultData` and every `Credential` implement `ZeroizeOnDrop`.
-* `PR_SET_DUMPABLE=0` stops `ptrace`/`/proc/pid/mem` access by other non-root processes.
+* `PR_SET_DUMPABLE=0` stops `ptrace`/`/proc/pid/mem` access by other non-root processes; on
+  Windows the protected process DACL stops `ReadProcessMemory` by other non-elevated processes.
 * Limitations (JS strings, serde intermediates, swap) are listed in
   [known-limitations.md](known-limitations.md).

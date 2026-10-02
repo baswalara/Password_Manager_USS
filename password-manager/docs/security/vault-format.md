@@ -1,7 +1,8 @@
 # Vault File Format (version 1)
 
 Implementation: `crates/vault/src/format.rs`. Location: the OS application-data directory
-(`~/.local/share/in.ac.iiitd.aegisvault/` on Linux), directory mode `0700`, files `0600`.
+(`~/.local/share/in.ac.iiitd.aegisvault/` on Linux, directory mode `0700`, files `0600`;
+`%LOCALAPPDATA%\in.ac.iiitd.aegisvault\vault\` on Windows, protected by the owner-only profile ACL).
 
 ## Files in the data directory
 

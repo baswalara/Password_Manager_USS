@@ -7,15 +7,16 @@ Date: 2 October 2026 · Platform: Ubuntu 26.04 (Wayland/GNOME), Dell Latitude 74
 
 | Suite | Command | Result |
 |-------|---------|--------|
-| Rust unit tests (10 crates) | `cargo test --workspace` | **100 passed** |
+| Rust unit tests (11 crates) | `cargo test --workspace` | **102 passed** (Linux) |
 | Integration tests (user flows) | `cargo test -p aegis-tests --test integration` | **6 passed** |
 | Adversarial security tests | `cargo test -p aegis-tests --test security` | **43 passed** |
 | Property-based fuzzing (8 parsers × 2 000 cases) | part of the security suite | **passed, 1 crash found & fixed (BUG-008)** |
-| WebDriver E2E – UI (real app) | `scripts/run-e2e.sh` | **16/16 passed** |
+| WebDriver E2E – UI (real app) | `scripts/run-e2e.sh` | **17/17 passed** |
 | WebDriver E2E – browser bridge (real app + native host) | `scripts/run-e2e.sh` | **17/17 passed** |
 | Formatting | `cargo fmt --all --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings |
-| Rust dependency advisories | `cargo audit --deny warnings` (569 crates) | 0 vulnerabilities; 2 accepted warnings (below) |
+| Windows build check | `cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings` | 0 warnings (compile only; Windows tests pending on Windows hardware) |
+| Rust dependency advisories | `cargo audit --deny warnings` (570 crates) | 0 vulnerabilities; 2 accepted warnings (below) |
 | npm advisories (app + extension) | `npm audit` | 0 vulnerabilities |
 | TypeScript strict + ESLint (incl. security rules) | `npm run typecheck && npm run lint` | 0 errors, 0 warnings |
 | Secret scan, unsafe-code scan, no-logging scan | `scripts/security-check.sh` | clean |
@@ -34,14 +35,22 @@ Everything above runs with one command: **`scripts/security-check.sh`** (plus
 | Bridge access (T7, T8) | 3 | disabled by default; look-alike origins (`paypal.com.evil.example`, `evil.example/paypal.com`, Cyrillic `pаypal.com`, sub-domain, port); approval required; cross-site id; lock revokes approvals; disabling revokes access |
 | Fuzzing (T5, T10) | 8 | vault parser (random + magic-prefixed), CSV (random + header), TOTP, bridge messages, origins, recovery keys |
 
+## Platform coverage
+
+| Platform | Evidence |
+|----------|----------|
+| Linux (Ubuntu 26.04) | Everything in this report |
+| Windows 10/11 | `scripts/security-check.sh` step *Windows build check*: whole workspace compiles and passes `clippy -D warnings` for `x86_64-pc-windows-msvc`. Windows-only tests in `crates/winsys` (`current_user_has_a_sid`, `own_image_path_is_found`, `clocks_are_consistent`, `owner_only_pipe_roundtrip_and_peer_identification` – incl. second first-instance bind refused) plus the full suite run with `cargo test --workspace` on Windows – **pending: not yet executed on Windows hardware** |
+| macOS | Not built or tested |
+
 ## End-to-end evidence (real application)
 
 The WebDriver suites drive the **actual desktop binary** (real Rust core, IPC, CSP and
 capability configuration) against a throw-away vault directory. Screenshots of every step
 are written to `tests/e2e/screenshots/` (selected ones in `docs/screenshots/`).
 
-UI suite (16): welcome · weak master password rejected by the core · create vault + recovery
-key confirmation · add login with TOTP (URL normalised, password not displayed) · reveal
+UI suite (17): welcome · weak master password rejected by the core · create vault + recovery
+key confirmation · dialog keeps the focused field while the app re-renders · add login with TOTP (URL normalised, password not displayed) · reveal
 auto-hides + copy through the core · **stored XSS payload rendered as inert text**
 (`<img onerror>` title; no element created, no script run) · reused/weak detection ·
 generator · settings · **webview denied `dialog.open`, `opener.open_url`, `fs.read_text_file`**

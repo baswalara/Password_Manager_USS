@@ -68,7 +68,8 @@ Extension → native host (Chrome native messaging, `u32` length + JSON, ≤ 16 
 {"type":"COPY_FIELD","origin":"https://github.com","id":"<32 hex>","field":"username|password|totp"}
 ```
 
-Native host → desktop (Unix socket, one line): `{"v":1,"request":{…same…}}`.
+Native host → desktop (Linux: Unix socket `$XDG_RUNTIME_DIR/aegis-vault/bridge.sock`; Windows:
+named pipe `\\.\pipe\aegis-vault-bridge-<user SID>`; one line): `{"v":1,"request":{…same…}}`.
 Responses: `{"status":"ok","result":{"kind":"pong|status|matches|copied|locked",…}}` or
 `{"status":"error","code":"locked|disabled|denied|not_found|invalid|rate_limited|unavailable|internal","message":"…"}`.
 No response type contains a password, note or TOTP seed.

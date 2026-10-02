@@ -9,17 +9,17 @@ Classroom thread or the team members' IIIT-Delhi e-mail) with
 2. exact steps to reproduce (screenshots welcome),
 3. the impact you observed.
 
-We triage within 48 hours, add a row to [docs/bug-register.md](docs/bug-register.md), write a
+We triage within 48 hours, add a row to [docs/security/bug-register.md](docs/security/bug-register.md), write a
 regression test, fix, and credit the reporter.
 
 ## What we consider in scope
 
-Everything in [docs/threat-model.md](docs/threat-model.md) under *Attackers in scope*: theft or
+Everything in [docs/security/threat-model.md](docs/security/threat-model.md) under *Attackers in scope*: theft or
 modification of vault/backup files, brute force through the app, malformed files and imports,
 UI/IPC abuse, malicious web pages or extensions, the native-messaging bridge, clipboard and
 memory leaks of secrets, and crash safety.
 
-Known, documented limits are listed in [docs/known-limitations.md](docs/known-limitations.md).
+Known, documented limits are listed in [docs/security/known-limitations.md](docs/security/known-limitations.md).
 
 ## Design summary
 

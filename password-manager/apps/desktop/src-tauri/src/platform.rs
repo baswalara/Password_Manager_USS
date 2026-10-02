@@ -1,6 +1,14 @@
 //! OS integration that needs raw system calls. This is the only module in
-//! the desktop app that contains `unsafe` code; every block documents why it
-//! is sound.
+//! the desktop app that contains `unsafe` code (Linux/macOS); the Windows
+//! equivalents live in the audited `aegis-winsys` crate. Every block
+//! documents why it is sound.
+//!
+//! | Function            | Linux                         | Windows                               | macOS                    |
+//! |---------------------|-------------------------------|---------------------------------------|--------------------------|
+//! | `harden_process`    | `PR_SET_DUMPABLE=0`, no cores | owner-restricted process DACL, no-heap crash dumps, mitigations | no cores, `PT_DENY_ATTACH` (release) |
+//! | `boottime`          | `CLOCK_BOOTTIME`              | `GetTickCount64`                      | `CLOCK_MONOTONIC`        |
+//! | `awake_time`        | `CLOCK_MONOTONIC`             | `QueryUnbiasedInterruptTime`          | `mach_absolute_time`     |
+//! | `session_locked`    | logind `LockedHint`           | input desktop ≠ `Default`             | not detected             |
 
 use std::time::Duration;
 
@@ -17,15 +25,46 @@ pub fn harden_process() {
     unsafe {
         libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
+    disable_core_dumps();
+}
+
+/// Windows: see `aegis_winsys::harden_process` – other non-elevated processes
+/// of the same user cannot open this process for memory reads/writes, thread
+/// injection or handle duplication; crash dumps exclude the heap.
+#[cfg(windows)]
+pub fn harden_process() {
+    aegis_winsys::harden_process();
+}
+
+/// macOS: no core dumps; release builds also refuse debugger attachment
+/// (`PT_DENY_ATTACH`), which stops same-user `task_for_pid`-style scraping by
+/// debuggers. Debug builds stay debuggable for development.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn harden_process() {
+    disable_core_dumps();
+    if !cfg!(debug_assertions) {
+        // SAFETY: ptrace(PT_DENY_ATTACH) takes no pointers that are dereferenced.
+        let rc = unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) };
+        MAC_DENY_ATTACH.store(rc == 0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(target_os = "macos")]
+static MAC_DENY_ATTACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn harden_process() {}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn disable_core_dumps() {
     let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: `limit` is a valid, initialised rlimit that outlives the call.
     unsafe {
         libc::setrlimit(libc::RLIMIT_CORE, &limit);
     }
 }
-
-#[cfg(not(target_os = "linux"))]
-pub fn harden_process() {}
 
 /// True if process hardening is in effect (shown in the security page).
 #[cfg(target_os = "linux")]
@@ -35,33 +74,64 @@ pub fn is_hardened() -> bool {
     unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) == 0 }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn is_hardened() -> bool {
+    aegis_winsys::is_hardened()
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_hardened() -> bool {
+    MAC_DENY_ATTACH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub fn is_hardened() -> bool {
     false
 }
 
-/// A clock that keeps running while the machine is suspended
-/// (`CLOCK_BOOTTIME`). Idle time therefore includes time spent asleep, and
-/// comparing it with the monotonic clock reveals a suspend/resume.
-#[cfg(target_os = "linux")]
+/// A clock that keeps running while the machine is suspended. Idle time
+/// therefore includes time spent asleep, and comparing it with
+/// [`awake_time`] reveals a suspend/resume.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(unsafe_code)]
 pub fn boottime() -> Duration {
+    // Linux: CLOCK_BOOTTIME includes suspend. macOS: CLOCK_MONOTONIC is
+    // mach_continuous_time, which includes sleep.
+    #[cfg(target_os = "linux")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `ts` is a valid, writable timespec; CLOCK_BOOTTIME is supported
-    // on every Linux kernel Tauri runs on.
-    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    // SAFETY: `ts` is a valid, writable timespec and CLOCK is supported by
+    // every kernel version Tauri runs on.
+    let rc = unsafe { libc::clock_gettime(CLOCK, &mut ts) };
     if rc != 0 {
-        return fallback_clock();
+        return awake_time();
     }
     Duration::new(u64::try_from(ts.tv_sec).unwrap_or(0), u32::try_from(ts.tv_nsec).unwrap_or(0))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 pub fn boottime() -> Duration {
-    fallback_clock()
+    aegis_winsys::boot_time()
 }
 
-fn fallback_clock() -> Duration {
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn boottime() -> Duration {
+    awake_time()
+}
+
+/// A clock that stops while the machine is suspended (Rust's `Instant` is
+/// `CLOCK_MONOTONIC` on Linux and `mach_absolute_time` on macOS, both of
+/// which exclude sleep; on Windows `Instant` may include sleep, so the
+/// unbiased interrupt time is used instead).
+#[cfg(windows)]
+pub fn awake_time() -> Duration {
+    aegis_winsys::awake_time()
+}
+
+#[cfg(not(windows))]
+pub fn awake_time() -> Duration {
     use std::sync::OnceLock;
     use std::time::Instant;
     static START: OnceLock<Instant> = OnceLock::new();
@@ -127,7 +197,15 @@ pub fn session_locked() -> bool {
     out.trim() == "yes"
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows: the workstation is locked when the input desktop is no longer
+/// the user's `Default` desktop (Win+L, lock screen, or a secure-desktop
+/// prompt – in doubt the vault locks).
+#[cfg(windows)]
+pub fn session_locked() -> bool {
+    aegis_winsys::input_desktop_locked()
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn session_locked() -> bool {
     false
 }

@@ -2,8 +2,11 @@
 //!
 //! ```text
 //! Chrome extension ──Native Messaging (4-byte length + JSON)──► aegis-native-host
-//!        aegis-native-host ──Unix socket (one JSON line)──► desktop app
+//!        aegis-native-host ──local IPC (one JSON line)──► desktop app
 //! ```
+//!
+//! The local IPC channel is a per-user Unix socket on Linux and a per-user
+//! named pipe (owner-only ACL, local clients only) on Windows.
 //!
 //! Only the commands in [`ExtensionRequest`] exist – there is no generic
 //! "run command" or file access. Secrets never travel over this channel:
@@ -27,8 +30,32 @@ pub const PROTOCOL_VERSION: u8 = 1;
 pub const EXTENSION_ID: &str = "kkgaonpmmpjopbglpcdheefnpmcclbbd";
 /// Native messaging host name registered with the browser.
 pub const NATIVE_HOST_NAME: &str = "com.aegis_vault.bridge";
-/// File name of the native host binary (installed next to the desktop app).
+/// File name of the native host binary (installed next to the desktop app),
+/// without the platform's executable suffix.
 pub const NATIVE_HOST_BINARY: &str = "aegis-native-host";
+/// File name of the desktop app binary, without the executable suffix.
+pub const DESKTOP_APP_BINARY: &str = "aegis-vault";
+
+/// Platform file name of the native host (`aegis-native-host.exe` on Windows).
+pub fn native_host_file_name() -> String {
+    format!("{NATIVE_HOST_BINARY}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Platform file name of the desktop app (`aegis-vault.exe` on Windows).
+pub fn desktop_app_file_name() -> String {
+    format!("{DESKTOP_APP_BINARY}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Name of the desktop app's bridge pipe on Windows. It contains the user's
+/// SID, so every account gets its own pipe; the pipe's ACL additionally grants
+/// access to that SID only. Returns `None` for anything that is not a
+/// well-formed SID string (so a caller can never inject path characters).
+pub fn pipe_name(user_sid: &str) -> Option<String> {
+    let well_formed = user_sid.len() <= 184
+        && user_sid.starts_with("S-1-")
+        && user_sid[2..].split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    well_formed.then(|| format!(r"\\.\pipe\aegis-vault-bridge-{user_sid}"))
+}
 
 /// The only caller origin the native host accepts.
 pub fn allowed_caller_origin() -> String {
@@ -234,6 +261,23 @@ impl BridgeResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipe_names_accept_only_well_formed_sids() {
+        assert_eq!(
+            pipe_name("S-1-5-21-1004336348-1177238915-682003330-1001").as_deref(),
+            Some(r"\\.\pipe\aegis-vault-bridge-S-1-5-21-1004336348-1177238915-682003330-1001")
+        );
+        for bad in ["", "S-1-", "S-1-5-", "S-1-5-x", "S-1-5\\..\\x", "S-1-5-21/../x", "X-1-5-21", "S-1-5--1"] {
+            assert_eq!(pipe_name(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn platform_file_names_use_the_exe_suffix() {
+        assert!(native_host_file_name().starts_with(NATIVE_HOST_BINARY));
+        assert!(desktop_app_file_name().ends_with(std::env::consts::EXE_SUFFIX));
+    }
 
     #[test]
     fn parses_allowlisted_commands() {

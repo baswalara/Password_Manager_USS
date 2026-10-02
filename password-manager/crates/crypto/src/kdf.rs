@@ -51,7 +51,7 @@ impl KdfParams {
 
     /// Parameters used for new vaults. Benchmarked on the reference laptop
     /// (Intel i7-7600U, 2 cores / 4 threads): ~0.77 s median per derivation.
-    /// See `docs/security-architecture.md` for the full benchmark table.
+    /// See `docs/security/security-architecture.md` for the full benchmark table.
     pub const RECOMMENDED: Self = Self { m_cost_kib: 256 * 1024, t_cost: 3, p_cost: 4 };
 
     /// The weakest parameters that still pass validation. Only used by tests

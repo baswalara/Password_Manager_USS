@@ -19,7 +19,7 @@ the desktop app through a native-messaging host.
 | A9 | Clipboard contents | OS clipboard for 5–120 s, history-excluded |
 | A10 | Unlocked in-memory vault | Rust process memory (non-dumpable) |
 | A11 | Encrypted backups | User-chosen location (same encryption as the vault) |
-| A12 | Browser ↔ desktop channel | Native-messaging pipe + per-user Unix socket |
+| A12 | Browser ↔ desktop channel | Native-messaging pipe + per-user Unix socket (Linux) / owner-only named pipe (Windows) |
 
 ## Attackers in scope and mitigations
 
@@ -32,7 +32,7 @@ the desktop app through a native-messaging host.
 | T5 | Supplies malformed vault / backup files | Bounded, strict parser; parameters validated before allocation; fuzzing | – |
 | T6 | Exploits the UI / IPC (XSS in the webview, malicious JS calling commands) | Strict CSP; React text rendering only (no `innerHTML`, enforced by lint); capability allow-list; no plugin or filesystem access; DTO validation; no secrets in list/detail data; dialogs opened by Rust | A full webview compromise could call the *allowed* commands while the vault is unlocked (e.g. reveal) – but cannot read files, run programs, open URLs or bypass the lock |
 | T7 | Malicious web page attacks the extension | No content scripts, no `externally_connectable`, no host permissions; origin taken from the browser; exact origin matching; per-site approval in the desktop app | User approves a phishing site despite the full-origin warning |
-| T8 | Another extension / local process abuses the native host or socket | `allowed_origins` = one pinned extension id; host checks caller origin; socket in `$XDG_RUNTIME_DIR` (0700), 0600, `SO_PEERCRED` same uid, peer must be our native-host binary; rate limit; user approval | Same-user malware can still drive our own native host binary; it then hits the approval prompt |
+| T8 | Another extension / local process abuses the native host or socket | `allowed_origins` = one pinned extension id; host checks caller origin; socket in `$XDG_RUNTIME_DIR` (0700), 0600, `SO_PEERCRED` same uid (Windows: pipe ACL = owner SID only, no remote clients, first-instance creation, mutual executable check); peer must be our native-host binary; rate limit; user approval | Same-user malware can still drive our own native host binary; it then hits the approval prompt |
 | T9 | Crash / power loss during a save | Atomic write protocol + previous generation + stale-temp cleanup | – |
 | T10 | Malicious / malformed browser CSV, hostile field content (control characters, bidi spoofing, formulas, `javascript:` URLs) | Bounded CSV parser, sanitising, scheme allow-list, spoofing-character rejection, formula flagging, preview before import | – |
 | T11 | Secret left on the clipboard | History exclusion hint, verified auto-clear, clear on lock/exit | Clipboard managers that ignore the hint; any same-user app can read the clipboard while the secret is on it |
@@ -48,7 +48,7 @@ the desktop app through a native-messaging host.
 | O1 | Fully compromised operating system / root / admin | Can read any memory, install keyloggers, replace the app |
 | O2 | Kernel-level malware | As above |
 | O3 | Hardware keyloggers, cameras watching the screen | Physical attacks |
-| O4 | Attacks on biometric sensors / secure hardware | No biometric unlock on Linux; platform responsibility elsewhere |
+| O4 | Attacks on biometric sensors / secure hardware | No biometric unlock on Linux or (yet) Windows; platform responsibility elsewhere |
 | O5 | User voluntarily discloses the master password or recovery key | Social engineering beyond UI warnings |
 | O6 | Side channels (timing/power/EM) beyond constant-time comparisons in our code | Requires lab access |
 

@@ -42,7 +42,7 @@ Our development must be incremental. We do not build everything at once. For eve
 
 ### Hardening & Usability
 - [x] **PHASE 21**: Security testing (Tamper, lock-bypass, input validation)
-- [ ] **PHASE 22**: Usability study (Evaluate prototype with real users)
+- [ ] **PHASE 22**: Usability study (Evaluate prototype with real users) – study designed and materials ready in `password-manager/docs/phase1/`; sessions still to run
 - [x] **PHASE 23**: Bug fixing (From usability and security findings)
 - [x] **PHASE 24**: Regression testing
 - [ ] **PHASE 25**: Final hardening & Demo Preparation
@@ -76,4 +76,4 @@ password-manager/scripts/run-e2e.sh
 4. **Never write a feature without a test**.
 5. **Never move a security decision into the UI** – the webview is untrusted.
 6. **Every new IPC command** must be added to `src-tauri/build.rs` *and* `capabilities/main.json`, take typed input, and get a test.
-7. **Every fixed bug** gets a row in `docs/bug-register.md` and a regression test.
+7. **Every fixed bug** gets a row in `docs/security/bug-register.md` and a regression test.

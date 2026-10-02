@@ -17,6 +17,14 @@ documented limits – not oversights.
   Clipboard managers that ignore the `x-kde-passwordManagerHint` / Windows exclusion flags may
   keep a copy that Aegis Vault cannot recall.
 * **Screen capture protection** (`content_protected`) works only on Windows and macOS.
+* **Windows process ACL is not a hard boundary.** The process owner can re-grant itself
+  access (`WRITE_DAC` is implied for owners), and administrators/SYSTEM can always read the
+  process. It stops casual memory scraping (`OpenProcess(PROCESS_VM_READ)`) by other programs
+  of the same user; determined same-user malware is out of scope (O1).
+* **Windows screen-lock detection** treats any secure desktop (e.g. a UAC prompt) as a locked
+  screen, so the vault also locks then. This errs on the side of safety.
+* **macOS:** no screen-lock detection and no browser bridge; `PT_DENY_ATTACH` only in release
+  builds.
 
 ## Throttling and file attacks
 
@@ -39,7 +47,19 @@ documented limits – not oversights.
   the exact login address.
 * **No cloud sync, sharing or accounts** – local-first by design; back up with encrypted
   exports.
-* **The browser bridge is Linux-only** in this version (Unix socket + `SO_PEERCRED`).
+* **The browser bridge works on Linux and Windows**, not on macOS.
+* **No Windows Hello unlock yet** – the Windows build reports biometrics as unavailable.
+
+## Platform verification
+
+* **Linux** is fully tested: unit/integration/adversarial tests, 34 end-to-end checks against
+  the real app, manual checks on a real desktop.
+* **Windows** code is compiled and linted (`clippy -D warnings`) for `x86_64-pc-windows-msvc`
+  by `scripts/security-check.sh`; its 4 Windows-only tests (owner-only named pipe round trip
+  and peer identification, user SID, image path, clocks) and the rest of the suite run with
+  `cargo test --workspace` **on a Windows machine**, which the team still has to do. The
+  end-to-end WebDriver suites are Linux-only.
+* **macOS** builds are untested.
 
 ## Recovery and backups
 

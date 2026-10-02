@@ -10,8 +10,11 @@
 //! 2. Reads length-prefixed messages (max 16 KiB each) from stdin.
 //! 3. Parses them into the closed [`ExtensionRequest`] enum (unknown commands
 //!    or fields are rejected) and validates origins and ids.
-//! 4. Relays the request to the desktop app over a per-user Unix socket,
-//!    after checking that the socket is owned by the same OS user.
+//! 4. Relays the request to the desktop app over a per-user Unix socket
+//!    (Linux; the server must run as the same OS user) or a per-user named
+//!    pipe (Windows; the server process must be the `aegis-vault.exe` that
+//!    sits next to this binary, and may only identify – never impersonate –
+//!    this process).
 //! 5. Returns the desktop app's validated response.
 //!
 //! Secrets never pass through this process: "copy" requests make the desktop
@@ -95,26 +98,20 @@ fn handle(message: &[u8]) -> BridgeResponse {
     }
 }
 
-#[cfg(unix)]
-fn forward(request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode> {
-    use std::os::unix::net::UnixStream;
-
-    use aegis_ipc::bridge::{socket_path, BridgeEnvelope, PROTOCOL_VERSION};
-
-    let path = socket_path().ok_or(BridgeErrorCode::Unavailable)?;
-    let stream = UnixStream::connect(&path).map_err(|_| BridgeErrorCode::Unavailable)?;
-    verify_server_is_same_user(&stream)?;
-    stream
-        .set_read_timeout(Some(DESKTOP_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
-        .map_err(|_| BridgeErrorCode::Unavailable)?;
+/// Sends one request line and reads one response line.
+fn exchange<S>(stream: &S, request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode>
+where
+    for<'a> &'a S: Read + Write,
+{
+    use aegis_ipc::bridge::{BridgeEnvelope, PROTOCOL_VERSION};
 
     let mut line =
         serde_json::to_vec(&BridgeEnvelope { v: PROTOCOL_VERSION, request }).map_err(|_| BridgeErrorCode::Internal)?;
     line.push(b'\n');
-    (&stream).write_all(&line).map_err(|_| BridgeErrorCode::Unavailable)?;
+    let mut w = stream;
+    w.write_all(&line).map_err(|_| BridgeErrorCode::Unavailable)?;
 
-    let mut reader = BufReader::new((&stream).take(MAX_RESPONSE_BYTES as u64 + 1));
+    let mut reader = BufReader::new(stream.take(MAX_RESPONSE_BYTES as u64 + 1));
     let mut response = Vec::new();
     reader.read_until(b'\n', &mut response).map_err(|_| BridgeErrorCode::Unavailable)?;
     if response.last() != Some(&b'\n') || response.len() > MAX_RESPONSE_BYTES {
@@ -124,7 +121,68 @@ fn forward(request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode>
     serde_json::from_slice::<BridgeResponse>(&response).map_err(|_| BridgeErrorCode::Internal)
 }
 
-#[cfg(not(unix))]
+#[cfg(unix)]
+fn forward(request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode> {
+    use std::os::unix::net::UnixStream;
+
+    use aegis_ipc::bridge::socket_path;
+
+    let path = socket_path().ok_or(BridgeErrorCode::Unavailable)?;
+    let stream = UnixStream::connect(&path).map_err(|_| BridgeErrorCode::Unavailable)?;
+    verify_server_is_same_user(&stream)?;
+    stream
+        .set_read_timeout(Some(DESKTOP_TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
+        .map_err(|_| BridgeErrorCode::Unavailable)?;
+    exchange(&stream, request)
+}
+
+#[cfg(windows)]
+fn forward(request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use aegis_ipc::bridge::pipe_name;
+
+    let sid = aegis_winsys::current_user_sid().ok_or(BridgeErrorCode::Unavailable)?;
+    let name = pipe_name(&sid).ok_or(BridgeErrorCode::Unavailable)?;
+    let pipe = aegis_winsys::open_pipe_client(&name).map_err(|_| BridgeErrorCode::Unavailable)?;
+    verify_server_is_desktop_app(&pipe)?;
+
+    // Synchronous pipes have no timeouts: give up (and let the browser see
+    // the host exit) if the desktop app does not answer in time.
+    let done = Arc::new(AtomicBool::new(false));
+    let watchdog_done = Arc::clone(&done);
+    std::thread::spawn(move || {
+        std::thread::sleep(DESKTOP_TIMEOUT);
+        if !watchdog_done.load(Ordering::SeqCst) {
+            std::process::exit(1);
+        }
+    });
+    let result = exchange(&pipe, request);
+    done.store(true, Ordering::SeqCst);
+    result
+}
+
+/// Windows: the pipe ACL already limits the server to our own user; in
+/// addition the server process must be the desktop app installed next to
+/// this binary, so a look-alike pipe server cannot collect requests.
+#[cfg(windows)]
+fn verify_server_is_desktop_app(pipe: &std::fs::File) -> Result<(), BridgeErrorCode> {
+    let expected = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join(aegis_ipc::bridge::desktop_app_file_name())))
+        .and_then(|p| p.canonicalize().ok());
+    let actual = aegis_winsys::pipe_server_pid(pipe)
+        .and_then(aegis_winsys::process_image_path)
+        .and_then(|p| p.canonicalize().ok());
+    match (expected, actual) {
+        (Some(e), Some(a)) if e == a => Ok(()),
+        _ => Err(BridgeErrorCode::Unavailable),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn forward(_request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode> {
     Err(BridgeErrorCode::Unavailable)
 }

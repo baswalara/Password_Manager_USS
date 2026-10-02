@@ -73,6 +73,18 @@
       }
     },
     "copyright": "Aegis Vault team, IIIT-Delhi (CSE 347/652 Usable Security and Privacy)",
-    "publisher": "Aegis Vault team"
+    "publisher": "Aegis Vault team",
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
   }
 }

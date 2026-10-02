@@ -1,24 +1,31 @@
-//! Desktop side of the browser bridge (Linux).
+//! Desktop side of the browser bridge (Linux and Windows).
 //!
-//! Listens on `$XDG_RUNTIME_DIR/aegis-vault/bridge.sock` **only while the
-//! vault is unlocked and browser access is enabled**. Every connection must
-//! pass, in order:
-//! 1. kernel peer credentials: same OS user (`SO_PEERCRED`);
-//! 2. the peer executable must be our own `aegis-native-host` binary (so
-//!    scripts cannot talk to the socket directly);
-//! 3. a global rate limit;
-//! 4. strict request parsing (closed enum, `deny_unknown_fields`, size cap);
+//! Listens **only while the vault is unlocked and browser access is enabled**:
+//! * Linux: Unix socket `$XDG_RUNTIME_DIR/aegis-vault/bridge.sock` (0600 in a
+//!   0700 directory owned by the user);
+//! * Windows: named pipe `\\.\pipe\aegis-vault-bridge-<user SID>` whose ACL
+//!   grants access to the current user only, remote clients rejected, and
+//!   created as the first instance so another process cannot squat the name.
+//!
+//! Every connection must pass, in order:
+//! 1. same OS user (Linux: kernel `SO_PEERCRED`; Windows: the pipe ACL);
+//! 2. the peer executable must be our own `aegis-native-host` binary next to
+//!    this app (Linux: `/proc/<pid>/exe`; Windows: the pipe client's process
+//!    image), so scripts cannot talk to the bridge directly;
+//! 3. a global rate limit and a connection cap;
+//! 4. strict request parsing (closed enum, `deny_unknown_fields`, size cap,
+//!    5 s to deliver the request);
 //! 5. for anything that reveals data: an explicit per-site approval by the
 //!    user in the desktop window, valid until the vault locks;
 //! 6. exact origin matching of the requested credential.
 //!
-//! Secrets are never written to the socket: copy requests are fulfilled by
+//! Secrets are never written to the bridge: copy requests are fulfilled by
 //! placing the value on the OS clipboard (history-excluded, auto-cleared).
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::state::lock;
 
@@ -31,13 +38,16 @@ pub struct BridgeServer {
 struct Running {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
-    path: PathBuf,
+    /// Unblocks a listener waiting for a connection (Windows).
+    wake: Box<dyn Fn() + Send>,
+    /// Removes listener artefacts after the thread ended (Linux socket file).
+    cleanup: Box<dyn Fn() + Send>,
 }
 
 impl BridgeServer {
     /// Whether the platform supports the bridge.
     pub fn supported() -> bool {
-        cfg!(target_os = "linux") && aegis_ipc::bridge::socket_path().is_some()
+        imp::supported()
     }
 
     /// True while listening.
@@ -51,143 +61,123 @@ impl BridgeServer {
         if running.is_some() || !Self::supported() {
             return;
         }
-        #[cfg(target_os = "linux")]
-        if let Ok(r) = linux::start(app.clone()) {
+        if let Ok(r) = imp::start(app.clone()) {
             *running = Some(r);
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = app;
     }
 
-    /// Stops listening and removes the socket file.
+    /// Stops listening. Never blocks for long: the auto-lock monitor calls
+    /// this, and a stuck listener must not delay locking.
     pub fn stop(&self) {
         let taken = lock(&self.running).take();
         if let Some(mut r) = taken {
             r.stop.store(true, Ordering::SeqCst);
+            (r.wake)();
             if let Some(h) = r.handle.take() {
-                let _ = h.join();
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !h.is_finished() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if h.is_finished() {
+                    let _ = h.join();
+                }
+                // Otherwise the thread is detached; it exits at its next
+                // wake-up because the stop flag is set, and serves nothing.
             }
-            let _ = std::fs::remove_file(&r.path);
+            (r.cleanup)();
         }
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+/// Transport-independent part: limits, parsing, approval and dispatch.
+#[cfg(any(target_os = "linux", windows))]
+mod common {
     use std::collections::VecDeque;
-    use std::fs;
     use std::io::{self, BufRead, BufReader, Read, Write};
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::{Duration, Instant};
 
     use aegis_core::CoreError;
     use aegis_ipc::bridge::{
-        socket_path, BridgeEnvelope, BridgeErrorCode, BridgeResponse, BridgeResult, CopyField, ExtensionRequest,
-        MAX_REQUEST_BYTES, NATIVE_HOST_BINARY, PROTOCOL_VERSION,
+        native_host_file_name, BridgeEnvelope, BridgeErrorCode, BridgeResponse, BridgeResult, CopyField,
+        ExtensionRequest, MAX_REQUEST_BYTES, PROTOCOL_VERSION,
     };
     use aegis_ipc::origin::Origin;
     use tauri::{AppHandle, Manager};
 
-    use super::Running;
-    use crate::platform;
     use crate::state::{lock, AppState};
 
     const MAX_CONNECTIONS: usize = 4;
     const RATE_WINDOW: Duration = Duration::from_secs(10);
     const RATE_MAX: usize = 30;
+    /// Time a client has to deliver its request line.
+    pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-    struct Shared {
-        app: AppHandle,
-        expected_peer: Option<PathBuf>,
+    pub(super) struct Shared {
+        pub(super) app: AppHandle,
+        /// Canonical path of the only program allowed to connect.
+        pub(super) expected_peer: Option<PathBuf>,
         connections: AtomicUsize,
         recent: Mutex<VecDeque<Instant>>,
     }
 
-    fn prepare_dir(dir: &Path) -> io::Result<()> {
-        fs::create_dir_all(dir)?;
-        let meta = fs::symlink_metadata(dir)?;
-        if !meta.is_dir() || meta.uid() != platform::current_uid() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unsafe socket directory"));
+    impl Shared {
+        pub(super) fn new(app: AppHandle) -> Arc<Self> {
+            let expected_peer = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|d| d.join(native_host_file_name())))
+                .and_then(|p| p.canonicalize().ok());
+            Arc::new(Self { app, expected_peer, connections: AtomicUsize::new(0), recent: Mutex::new(VecDeque::new()) })
         }
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
     }
 
-    pub(super) fn start(app: AppHandle) -> io::Result<Running> {
-        let path = socket_path().ok_or_else(|| io::Error::other("no runtime dir"))?;
-        let dir = path.parent().ok_or_else(|| io::Error::other("bad path"))?;
-        prepare_dir(dir)?;
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            if meta.file_type().is_socket() && meta.uid() == platform::current_uid() {
-                fs::remove_file(&path)?;
-            } else {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "unexpected file at socket path"));
-            }
+    /// Runs `handler` on its own thread unless the connection cap is reached
+    /// (then the connection is dropped by returning).
+    pub(super) fn spawn_connection<T: Send + 'static>(
+        shared: &Arc<Shared>,
+        conn: T,
+        handler: fn(T, &Shared) -> io::Result<()>,
+    ) {
+        if shared.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            shared.connections.fetch_sub(1, Ordering::SeqCst);
+            return; // dropped: too many concurrent connections
         }
-        let listener = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        listener.set_nonblocking(true)?;
-
-        let expected_peer = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|d| d.join(NATIVE_HOST_BINARY)))
-            .and_then(|p| p.canonicalize().ok());
-        let shared = Arc::new(Shared {
-            app,
-            expected_peer,
-            connections: AtomicUsize::new(0),
-            recent: Mutex::new(VecDeque::new()),
+        let s = Arc::clone(shared);
+        let spawned = thread::Builder::new().name("aegis-bridge-conn".into()).spawn(move || {
+            let _ = handler(conn, &s);
+            s.connections.fetch_sub(1, Ordering::SeqCst);
         });
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
-        let handle = thread::Builder::new()
-            .name("aegis-bridge".into())
-            .spawn(move || accept_loop(&listener, &stop_flag, &shared))?;
-        Ok(Running { stop, handle: Some(handle), path })
-    }
-
-    fn accept_loop(listener: &UnixListener, stop: &AtomicBool, shared: &Arc<Shared>) {
-        while !stop.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if shared.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                        shared.connections.fetch_sub(1, Ordering::SeqCst);
-                        continue; // dropped: too many concurrent connections
-                    }
-                    let s = Arc::clone(shared);
-                    let spawned = thread::Builder::new().name("aegis-bridge-conn".into()).spawn(move || {
-                        let _ = handle_connection(stream, &s);
-                        s.connections.fetch_sub(1, Ordering::SeqCst);
-                    });
-                    if spawned.is_err() {
-                        shared.connections.fetch_sub(1, Ordering::SeqCst);
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(100)),
-                Err(_) => thread::sleep(Duration::from_millis(250)),
-            }
+        if spawned.is_err() {
+            shared.connections.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
-    fn peer_is_trusted(stream: &UnixStream, expected: Option<&PathBuf>) -> bool {
-        let Some((pid, uid)) = platform::peer_credentials(stream.as_raw_fd()) else {
-            return false;
-        };
-        if uid != platform::current_uid() {
-            return false;
+    /// Serves one request from an already authenticated peer. `on_request`
+    /// is called once the request has been read (ends the read timeout).
+    pub(super) fn serve<S>(stream: &S, shared: &Shared, on_request: impl FnOnce()) -> io::Result<()>
+    where
+        for<'a> &'a S: Read + Write,
+    {
+        if rate_limited(shared) {
+            return send(stream, &BridgeResponse::error(BridgeErrorCode::RateLimited));
         }
-        let Some(expected) = expected else {
-            return false;
+        let mut reader = BufReader::new(stream.take(MAX_REQUEST_BYTES as u64 + 1));
+        let mut line = Vec::new();
+        reader.read_until(b'\n', &mut line)?;
+        on_request();
+        if line.last() != Some(&b'\n') {
+            return send(stream, &BridgeResponse::error(BridgeErrorCode::Invalid));
+        }
+        line.pop();
+        let envelope = match serde_json::from_slice::<BridgeEnvelope>(&line) {
+            Ok(e) if e.v == PROTOCOL_VERSION && e.request.validate().is_ok() => e,
+            _ => return send(stream, &BridgeResponse::error(BridgeErrorCode::Invalid)),
         };
-        fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()
-            .and_then(|p| p.canonicalize().ok())
-            .is_some_and(|exe| &exe == expected)
+        let response = dispatch(&shared.app, envelope.request);
+        send(stream, &response)
     }
 
     fn rate_limited(shared: &Shared) -> bool {
@@ -203,37 +193,15 @@ mod linux {
         false
     }
 
-    fn send(stream: &UnixStream, response: &BridgeResponse) -> io::Result<()> {
+    pub(super) fn send<S>(stream: &S, response: &BridgeResponse) -> io::Result<()>
+    where
+        for<'a> &'a S: Write,
+    {
         let mut out = serde_json::to_vec(response).map_err(|_| io::Error::other("encode"))?;
         out.push(b'\n');
         let mut w = stream;
         w.write_all(&out)?;
         w.flush()
-    }
-
-    fn handle_connection(stream: UnixStream, shared: &Shared) -> io::Result<()> {
-        stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-        if !peer_is_trusted(&stream, shared.expected_peer.as_ref()) {
-            return send(&stream, &BridgeResponse::error(BridgeErrorCode::Denied));
-        }
-        if rate_limited(shared) {
-            return send(&stream, &BridgeResponse::error(BridgeErrorCode::RateLimited));
-        }
-        let mut reader = BufReader::new((&stream).take(MAX_REQUEST_BYTES as u64 + 1));
-        let mut line = Vec::new();
-        reader.read_until(b'\n', &mut line)?;
-        if line.last() != Some(&b'\n') {
-            return send(&stream, &BridgeResponse::error(BridgeErrorCode::Invalid));
-        }
-        line.pop();
-        let envelope = match serde_json::from_slice::<BridgeEnvelope>(&line) {
-            Ok(e) if e.v == PROTOCOL_VERSION && e.request.validate().is_ok() => e,
-            _ => return send(&stream, &BridgeResponse::error(BridgeErrorCode::Invalid)),
-        };
-        let response = dispatch(&shared.app, envelope.request);
-        send(&stream, &response)
     }
 
     fn map_err(e: CoreError) -> BridgeErrorCode {
@@ -312,5 +280,225 @@ mod linux {
             Ok(result) => BridgeResponse::Ok { result },
             Err(code) => BridgeResponse::error(code),
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::fs;
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Duration;
+
+    use aegis_ipc::bridge::{socket_path, BridgeErrorCode, BridgeResponse};
+    use tauri::AppHandle;
+
+    use super::common::{self, Shared, REQUEST_TIMEOUT};
+    use super::Running;
+    use crate::platform;
+
+    pub(super) fn supported() -> bool {
+        socket_path().is_some()
+    }
+
+    fn prepare_dir(dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let meta = fs::symlink_metadata(dir)?;
+        if !meta.is_dir() || meta.uid() != platform::current_uid() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unsafe socket directory"));
+        }
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    }
+
+    pub(super) fn start(app: AppHandle) -> io::Result<Running> {
+        let path = socket_path().ok_or_else(|| io::Error::other("no runtime dir"))?;
+        let dir = path.parent().ok_or_else(|| io::Error::other("bad path"))?;
+        prepare_dir(dir)?;
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_socket() && meta.uid() == platform::current_uid() {
+                fs::remove_file(&path)?;
+            } else {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "unexpected file at socket path"));
+            }
+        }
+        let listener = UnixListener::bind(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+
+        let shared = Shared::new(app);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let handle = thread::Builder::new()
+            .name("aegis-bridge".into())
+            .spawn(move || accept_loop(&listener, &stop_flag, &shared))?;
+        let socket: PathBuf = path;
+        Ok(Running {
+            stop,
+            handle: Some(handle),
+            wake: Box::new(|| {}), // the accept loop polls the stop flag
+            cleanup: Box::new(move || {
+                let _ = fs::remove_file(&socket);
+            }),
+        })
+    }
+
+    fn accept_loop(listener: &UnixListener, stop: &AtomicBool, shared: &Arc<Shared>) {
+        while !stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _)) => common::spawn_connection(shared, stream, handle_connection),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(100)),
+                Err(_) => thread::sleep(Duration::from_millis(250)),
+            }
+        }
+    }
+
+    fn peer_is_trusted(stream: &UnixStream, expected: Option<&PathBuf>) -> bool {
+        let Some((pid, uid)) = platform::peer_credentials(stream.as_raw_fd()) else {
+            return false;
+        };
+        if uid != platform::current_uid() {
+            return false;
+        }
+        let Some(expected) = expected else {
+            return false;
+        };
+        fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|exe| &exe == expected)
+    }
+
+    fn handle_connection(stream: UnixStream, shared: &Shared) -> io::Result<()> {
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+        stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
+        if !peer_is_trusted(&stream, shared.expected_peer.as_ref()) {
+            return common::send(&stream, &BridgeResponse::error(BridgeErrorCode::Denied));
+        }
+        common::serve(&stream, shared, || {})
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::fs::File;
+    use std::io;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use aegis_ipc::bridge::{pipe_name, BridgeErrorCode, BridgeResponse};
+    use aegis_winsys::PipeListener;
+    use tauri::AppHandle;
+
+    use super::common::{self, Shared, REQUEST_TIMEOUT};
+    use super::Running;
+
+    fn own_pipe() -> Option<(String, String)> {
+        let sid = aegis_winsys::current_user_sid()?;
+        let name = pipe_name(&sid)?;
+        Some((sid, name))
+    }
+
+    pub(super) fn supported() -> bool {
+        own_pipe().is_some()
+    }
+
+    pub(super) fn start(app: AppHandle) -> io::Result<Running> {
+        let (sid, name) = own_pipe().ok_or_else(|| io::Error::other("no user SID"))?;
+        let listener = PipeListener::bind(&name, &sid)?;
+        let shared = Shared::new(app);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let handle = thread::Builder::new()
+            .name("aegis-bridge".into())
+            .spawn(move || accept_loop(&listener, &stop_flag, &shared))?;
+        Ok(Running {
+            stop,
+            handle: Some(handle),
+            // ConnectNamedPipe blocks; connecting once lets the loop see the
+            // stop flag. Retried briefly in case an instance is busy.
+            wake: Box::new(move || {
+                for _ in 0..10 {
+                    if aegis_winsys::open_pipe_client(&name).is_ok() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(30));
+                }
+            }),
+            cleanup: Box::new(|| {}), // pipe instances close with the listener
+        })
+    }
+
+    fn accept_loop(listener: &PipeListener, stop: &AtomicBool, shared: &Arc<Shared>) {
+        while !stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok(pipe) => {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    common::spawn_connection(shared, pipe, handle_connection);
+                }
+                Err(_) => thread::sleep(Duration::from_millis(250)),
+            }
+        }
+    }
+
+    fn peer_is_trusted(pipe: &File, expected: Option<&PathBuf>) -> bool {
+        // Same user is guaranteed by the pipe's owner-only ACL; here we check
+        // that the client is our own native host binary.
+        let Some(expected) = expected else {
+            return false;
+        };
+        aegis_winsys::pipe_client_pid(pipe)
+            .and_then(aegis_winsys::process_image_path)
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|exe| &exe == expected)
+    }
+
+    fn handle_connection(pipe: File, shared: &Shared) -> io::Result<()> {
+        if !peer_is_trusted(&pipe, shared.expected_peer.as_ref()) {
+            return common::send(&pipe, &BridgeResponse::error(BridgeErrorCode::Denied));
+        }
+        // Synchronous pipes have no read timeout: a watchdog disconnects the
+        // pipe if the request line has not arrived in time.
+        let received = Arc::new(AtomicBool::new(false));
+        if let Ok(watch) = pipe.try_clone() {
+            let received = Arc::clone(&received);
+            let _ = thread::Builder::new().name("aegis-bridge-timeout".into()).spawn(move || {
+                let deadline = Instant::now() + REQUEST_TIMEOUT;
+                while Instant::now() < deadline {
+                    if received.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                if !received.load(Ordering::SeqCst) {
+                    aegis_winsys::disconnect_pipe(&watch);
+                }
+            });
+        }
+        common::serve(&pipe, shared, || received.store(true, Ordering::SeqCst))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+mod imp {
+    use super::Running;
+
+    pub(super) fn supported() -> bool {
+        false
+    }
+
+    pub(super) fn start(_app: tauri::AppHandle) -> std::io::Result<Running> {
+        Err(std::io::Error::other("the browser bridge is not supported on this platform"))
     }
 }

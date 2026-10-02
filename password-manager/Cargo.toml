@@ -12,6 +12,7 @@ members = [
     "crates/ipc",
     "crates/core",
     "crates/native-host",
+    "crates/winsys",
     "apps/desktop/src-tauri",
     "tests",
 ]
@@ -36,6 +37,7 @@ aegis-backup = { path = "crates/backup" }
 aegis-biometric = { path = "crates/biometric" }
 aegis-ipc = { path = "crates/ipc" }
 aegis-core = { path = "crates/core" }
+aegis-winsys = { path = "crates/winsys" }
 
 # Vetted cryptography (RustCrypto)
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize", "parallel"] }

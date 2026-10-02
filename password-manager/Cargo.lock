@@ -111,6 +111,7 @@ dependencies = [
  "aegis-ipc",
  "aegis-password",
  "aegis-vault",
+ "aegis-winsys",
  "libc",
  "serde",
  "serde_json",
@@ -138,6 +139,7 @@ name = "aegis-native-host"
 version = "1.0.0"
 dependencies = [
  "aegis-ipc",
+ "aegis-winsys",
  "libc",
  "serde",
  "serde_json",
@@ -203,6 +205,13 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "aegis-winsys"
+version = "1.0.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

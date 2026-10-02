@@ -52,7 +52,8 @@ monitor thread (1 s): idle ≥ timeout? | suspend detected? | screen locked? | m
 Popup (user click) → tab origin from chrome.tabs (https only)
   → sendNativeMessage {type: LIST_MATCHES, origin}
   → aegis-native-host: caller-origin check, size cap, strict parse
-  → Unix socket (uid-checked) → desktop: peer exe check, rate limit, strict parse
+  → Unix socket (uid-checked) / named pipe (owner-only ACL, server exe checked)
+  → desktop: peer exe check, rate limit, strict parse
   → first time for this origin since unlock: approval dialog in the desktop app (deny default)
   → exact-origin matches → [{id, title, username, has_totp}] → popup
 Popup "Copy password" → {type: COPY_FIELD, origin, id, field}

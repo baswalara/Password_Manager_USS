@@ -186,19 +186,29 @@ export function Spinner({ className = 'h-4 w-4' }: { className?: string }) {
 
 export function Modal({ title, children, onClose, footer, wide, dismissable = true }: { title: string; children: ReactNode; onClose: () => void; footer?: ReactNode; wide?: boolean; dismissable?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Parents re-render often (e.g. the auto-lock countdown ticks every second)
+  // and pass a new `onClose` each time. Keep the latest values in refs so the
+  // effects below run only when the dialog opens/closes – otherwise focus
+  // would jump back to the first field on every re-render.
+  const onCloseRef = useRef(onClose);
+  const dismissableRef = useRef(dismissable);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    dismissableRef.current = dismissable;
+  }, [onClose, dismissable]);
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>('input, textarea, select, button[data-autofocus]');
     first?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && dismissable) onClose();
+      if (e.key === 'Escape' && dismissableRef.current) onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
       prev?.focus();
     };
-  }, [onClose, dismissable]);
+  }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" role="presentation">
       <div ref={ref} role="dialog" aria-modal="true" aria-label={title} className={`card flex max-h-full w-full animate-fade-in flex-col bg-neutral-900 shadow-2xl ${wide ? 'max-w-3xl' : 'max-w-lg'}`}>

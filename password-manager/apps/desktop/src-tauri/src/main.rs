@@ -50,6 +50,16 @@ fn data_dir(app: &tauri::App) -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os("AEGIS_VAULT_DATA_DIR") {
         return dir.into();
     }
+    // Windows: the *local* (non-roaming) profile, so the vault is never copied
+    // to a domain server by roaming profiles, in its own sub-directory because
+    // the webview cache lives under the same local app directory.
+    #[cfg(windows)]
+    return app
+        .path()
+        .app_local_data_dir()
+        .expect("the platform must provide a local application data directory")
+        .join("vault");
+    #[cfg(not(windows))]
     app.path().app_data_dir().expect("the platform must provide an application data directory")
 }
 

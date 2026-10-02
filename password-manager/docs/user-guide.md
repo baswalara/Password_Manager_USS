@@ -73,10 +73,11 @@ Settings → **Import from browser (CSV)**:
    warnings.
 3. Click **Import**, then **Delete the CSV file** – it contains all your passwords in plain text.
 
-## 9. Browser extension (optional, Linux)
+## 9. Browser extension (optional, Linux and Windows)
 
-1. Install the bridge once: `scripts/install-native-host.sh` (from the project folder).
-2. In Chrome/Chromium/Brave open `chrome://extensions`, enable **Developer mode**, click
+1. Install the bridge once (from the `password-manager` folder): Linux `scripts/install-native-host.sh`,
+   Windows `powershell -ExecutionPolicy Bypass -File scripts\install-native-host.ps1`.
+2. In Chrome/Chromium/Brave (or Edge on Windows) open `chrome://extensions` / `edge://extensions`, enable **Developer mode**, click
    **Load unpacked** and select `apps/extension/dist`.
 3. In Aegis Vault: Settings → **Allow the browser extension**.
 4. On a login page click the Aegis Vault toolbar icon. The first time for each site, Aegis
@@ -99,5 +100,9 @@ only on the exact website they were saved for (look-alike addresses get nothing)
 
 ## 11. Where is my data?
 
-`~/.local/share/in.ac.iiitd.aegisvault/vault.enc` (Linux). Only encrypted data is stored there.
+* Linux: `~/.local/share/in.ac.iiitd.aegisvault/vault.enc`
+* Windows: `%LOCALAPPDATA%\in.ac.iiitd.aegisvault\vault\vault.enc`
+* macOS: `~/Library/Application Support/in.ac.iiitd.aegisvault/vault.enc`
+
+Only encrypted data is stored there.
 Keep regular encrypted backups – if the file and all backups are lost, the data is gone.

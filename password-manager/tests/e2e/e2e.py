@@ -187,6 +187,20 @@ def t_create(s, ctx):
     s.shot("04-empty-vault")
 
 
+@step("dialog keeps the focused field while the app re-renders")
+def t_focus_kept(s, ctx):
+    # Regression for BUG-017: the auto-lock countdown re-renders the app every
+    # second, which used to move focus back to the dialog's first field.
+    s.click(btn("Add a login"))
+    s.type(field("Name"), "Focus test")
+    s.type(field("Username or e-mail"), "typing here")
+    time.sleep(3.5)  # several countdown ticks
+    focused = s.js("return document.activeElement && document.activeElement.value;")
+    assert focused == "typing here", f"focus jumped away from the field being edited (now on {focused!r})"
+    s.click("//div[@role='dialog']//button[normalize-space(.)='Cancel']")
+    s.wait_gone("//div[@role='dialog']")
+
+
 @step("add a login with TOTP")
 def t_add(s, ctx):
     s.click(btn("Add a login"))
@@ -353,7 +367,7 @@ def t_data_dir(s, ctx):
 def main():
     session = Session()
     ctx = {}
-    steps = [t_welcome, t_weak, t_create, t_add, t_reveal_copy, t_xss, t_reused, t_generator, t_settings, t_acl, t_csp, t_lock, t_throttle, t_unlock, t_recover, t_data_dir]
+    steps = [t_welcome, t_weak, t_create, t_focus_kept, t_add, t_reveal_copy, t_xss, t_reused, t_generator, t_settings, t_acl, t_csp, t_lock, t_throttle, t_unlock, t_recover, t_data_dir]
     try:
         for st in steps:
             st(session, ctx)

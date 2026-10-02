@@ -107,7 +107,7 @@ export function SettingsView({ settings, onSettings, onRecoveryKey }: { settings
 
       <Card icon={<GlobeIcon className="h-5 w-5" />} title="Browser extension" description="Lets the Aegis Vault extension for Chrome/Chromium/Brave copy logins for the site you are on. Your vault never leaves this app.">
         {bridge && !bridge.supported ? (
-          <Banner kind="info">The browser extension bridge is available on Linux only in this version.</Banner>
+          <Banner kind="info">The browser extension bridge is available on Linux and Windows only in this version.</Banner>
         ) : (
           <>
             <Toggle
