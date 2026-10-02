@@ -1,0 +1,315 @@
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+
+import { DownloadIcon, FingerprintIcon, GlobeIcon, KeyIcon, LockIcon, ShieldIcon, UploadIcon } from '../components/icons';
+import { StrengthMeter } from '../components/StrengthMeter';
+import { Banner, Modal, PasswordField, SelectField, Spinner, Toggle, useToast } from '../components/ui';
+import { api, errorMessage } from '../lib/api';
+import type { AppStatus, BridgeInfo, SettingsDto } from '../lib/types';
+import { ImportCsvDialog } from './ImportCsvDialog';
+
+function Card({ icon, title, description, children }: { icon: ReactNode; title: string; description?: string; children: ReactNode }) {
+  return (
+    <section className="card p-6">
+      <div className="flex items-center gap-3">
+        <span className="text-accent-300">{icon}</span>
+        <h2 className="text-base font-semibold">{title}</h2>
+      </div>
+      {description ? <p className="mt-1 text-sm text-neutral-400">{description}</p> : null}
+      <div className="mt-4">{children}</div>
+    </section>
+  );
+}
+
+const AUTO_LOCK = [60, 120, 300, 600, 900, 1800, 3600].map((s) => ({ value: s, label: s < 3600 ? `${s / 60} minute${s === 60 ? '' : 's'}` : '1 hour' }));
+const CLIPBOARD = [10, 20, 30, 60, 90].map((s) => ({ value: s, label: `${s} seconds` }));
+
+export function SettingsView({ settings, onSettings, onRecoveryKey }: { settings: SettingsDto | null; onSettings: (s: SettingsDto) => void; onRecoveryKey: (key: string) => void }) {
+  const toast = useToast();
+  const [status, setStatus] = useState<AppStatus | null>(null);
+  const [bridge, setBridge] = useState<BridgeInfo | null>(null);
+  const [dialog, setDialog] = useState<'password' | 'recovery' | 'csv' | 'merge' | null>(null);
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    api.status().then(setStatus).catch(() => undefined);
+    api.bridgeInfo().then(setBridge).catch(() => undefined);
+  }, []);
+
+  async function save(patch: Partial<SettingsDto>) {
+    if (!settings) return;
+    try {
+      const updated = await api.updateSettings({ ...settings, ...patch });
+      onSettings(updated);
+      api.bridgeInfo().then(setBridge).catch(() => undefined);
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    }
+  }
+
+  async function exportBackup() {
+    setExporting(true);
+    try {
+      if (await api.exportBackup()) toast('Encrypted backup saved', 'success');
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  if (!settings) return <div className="flex h-full items-center justify-center"><Spinner /></div>;
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-5 p-8">
+      <h1 className="text-2xl font-bold">Settings</h1>
+
+      <Card icon={<LockIcon className="h-5 w-5" />} title="Locking & clipboard" description="Enforced by the Rust core, even if this window is frozen or hidden.">
+        <div className="grid grid-cols-2 gap-4">
+          <SelectField<number> label="Lock after inactivity" value={settings.autoLockSecs} options={AUTO_LOCK} onChange={(v) => void save({ autoLockSecs: v })} />
+          <SelectField<number> label="Clear copied secrets after" value={settings.clipboardClearSecs} options={CLIPBOARD} onChange={(v) => void save({ clipboardClearSecs: v })} />
+        </div>
+        <div className="mt-2 divide-y divide-neutral-800">
+          <Toggle label="Lock when my screen locks" description="Also locks when the computer sleeps or hibernates (always on)." checked={settings.lockOnScreenLock} onChange={(v) => void save({ lockOnScreenLock: v })} />
+          <Toggle label="Lock when the window is minimized" checked={settings.lockOnMinimize} onChange={(v) => void save({ lockOnMinimize: v })} />
+        </div>
+        <p className="mt-3 text-xs text-neutral-500">Copied passwords are marked as sensitive so clipboard-history tools skip them, and are cleared only if they are still on the clipboard.</p>
+      </Card>
+
+      <Card icon={<KeyIcon className="h-5 w-5" />} title="Master password & recovery key">
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className="btn-secondary" onClick={() => setDialog('password')}>
+            Change master password
+          </button>
+          <button type="button" className="btn-secondary" onClick={() => setDialog('recovery')}>
+            Create a new recovery key
+          </button>
+        </div>
+        <p className="mt-3 text-xs text-neutral-500">
+          Both actions re-encrypt the vault with a brand-new key. Old copies of the vault, old backups and the old recovery key can then no longer open your current data.
+        </p>
+      </Card>
+
+      <Card icon={<DownloadIcon className="h-5 w-5" />} title="Backup & import">
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className="btn-secondary" onClick={() => void exportBackup()} disabled={exporting}>
+            {exporting ? <Spinner /> : <DownloadIcon />} Export encrypted backup
+          </button>
+          <button type="button" className="btn-secondary" onClick={() => setDialog('csv')}>
+            <UploadIcon /> Import from browser (CSV)
+          </button>
+          <button type="button" className="btn-secondary" onClick={() => setDialog('merge')}>
+            <UploadIcon /> Import from an Aegis backup
+          </button>
+        </div>
+        <p className="mt-3 text-xs text-neutral-500">Backups are encrypted copies of your vault and open with the master password in use when they were made. Keep one on a USB drive.</p>
+      </Card>
+
+      <Card icon={<GlobeIcon className="h-5 w-5" />} title="Browser extension" description="Lets the Aegis Vault extension for Chrome/Chromium/Brave copy logins for the site you are on. Your vault never leaves this app.">
+        {bridge && !bridge.supported ? (
+          <Banner kind="info">The browser extension bridge is available on Linux only in this version.</Banner>
+        ) : (
+          <>
+            <Toggle
+              label="Allow the browser extension"
+              description="Off by default. Each website must still be approved here, once per unlock."
+              checked={settings.extensionBridgeEnabled}
+              onChange={(v) => void save({ extensionBridgeEnabled: v })}
+            />
+            {bridge ? (
+              <div className="mt-3 space-y-2 rounded-lg bg-neutral-950 p-4 text-xs text-neutral-400">
+                <p>
+                  Status:{' '}
+                  {bridge.running ? <span className="text-emerald-300">listening (only while unlocked)</span> : <span className="text-neutral-300">not listening</span>} · Native host{' '}
+                  {bridge.hostInstalled ? <span className="text-emerald-300">installed</span> : <span className="text-amber-300">not installed</span>}
+                </p>
+                {!bridge.hostInstalled ? (
+                  <p>
+                    To set up: run <code className="selectable rounded bg-neutral-800 px-1.5 py-0.5 text-neutral-200">./scripts/install-native-host.sh</code> from the project folder, then load <code className="rounded bg-neutral-800 px-1.5 py-0.5 text-neutral-200">apps/extension/dist</code> as an unpacked extension.
+                  </p>
+                ) : null}
+                <p>
+                  Extension ID: <code className="selectable text-neutral-300">{bridge.extensionId}</code>
+                </p>
+              </div>
+            ) : null}
+          </>
+        )}
+      </Card>
+
+      <Card icon={<FingerprintIcon className="h-5 w-5" />} title="Biometric unlock">
+        <p className="text-sm text-neutral-300">{status?.biometric.available ? 'Available.' : 'Not available on this system.'}</p>
+        {status && !status.biometric.available ? <p className="mt-2 text-xs leading-relaxed text-neutral-500">{status.biometric.reason}</p> : null}
+      </Card>
+
+      <Card icon={<ShieldIcon className="h-5 w-5" />} title="How your vault is protected">
+        <ul className="space-y-1.5 text-sm text-neutral-400">
+          <li>• Master password stretched with Argon2id (256 MiB memory, 3 passes) – never stored.</li>
+          <li>• Vault encrypted with XChaCha20-Poly1305; every byte of the file is integrity-checked.</li>
+          <li>• Separate random vault key, wrapped by your password and by your recovery key.</li>
+          <li>• Throttling after repeated wrong passwords, enforced in the Rust core.</li>
+          <li>
+            • Memory protection against other programs:{' '}
+            {bridge?.processHardened ? <span className="text-emerald-300">active</span> : <span className="text-neutral-300">not available on this platform</span>}
+          </li>
+        </ul>
+      </Card>
+
+      {dialog === 'password' ? <ChangePasswordDialog onClose={() => setDialog(null)} onDone={onRecoveryKey} /> : null}
+      {dialog === 'recovery' ? <NewRecoveryKeyDialog onClose={() => setDialog(null)} onDone={onRecoveryKey} /> : null}
+      {dialog === 'csv' ? <ImportCsvDialog onClose={() => setDialog(null)} /> : null}
+      {dialog === 'merge' ? <MergeBackupDialog onClose={() => setDialog(null)} /> : null}
+    </div>
+  );
+}
+
+function ChangePasswordDialog({ onClose, onDone }: { onClose: () => void; onDone: (key: string) => void }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.changeMasterPassword(current, next, confirm);
+      onDone(r.recoveryKey);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Change master password"
+      onClose={onClose}
+      dismissable={!busy}
+      footer={
+        <>
+          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy || !current || !next || next !== confirm}>
+            {busy ? <Spinner /> : null} Change password
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <PasswordField label="Current master password" value={current} onChange={setCurrent} autoFocus />
+        <div>
+          <PasswordField label="New master password" value={next} onChange={setNext} />
+          <StrengthMeter password={next} context={['aegis', 'vault']} />
+        </div>
+        <PasswordField label="Confirm new master password" value={confirm} onChange={setConfirm} onEnter={() => void submit()} error={confirm && confirm !== next ? 'The passwords do not match yet.' : null} />
+        <Banner kind="info">You will receive a new recovery key. The old one stops working.</Banner>
+        {error ? <Banner kind="error">{error}</Banner> : null}
+      </div>
+    </Modal>
+  );
+}
+
+function NewRecoveryKeyDialog({ onClose, onDone }: { onClose: () => void; onDone: (key: string) => void }) {
+  const [current, setCurrent] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.regenerateRecoveryKey(current);
+      onDone(r.recoveryKey);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Create a new recovery key"
+      onClose={onClose}
+      dismissable={!busy}
+      footer={
+        <>
+          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy || !current}>
+            {busy ? <Spinner /> : null} Create new key
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-neutral-300">Use this if you lost your recovery key or think someone else may have seen it. The old key will stop working.</p>
+        <PasswordField label="Master password" value={current} onChange={setCurrent} autoFocus onEnter={() => void submit()} />
+        {error ? <Banner kind="error">{error}</Banner> : null}
+      </div>
+    </Modal>
+  );
+}
+
+function MergeBackupDialog({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function choose() {
+    try {
+      const n = await api.selectBackupFile();
+      if (n) setFileName(n);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  async function merge() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.mergeBackup(password);
+      toast(`Imported ${r.added} login${r.added === 1 ? '' : 's'}${r.skippedDuplicates ? `, skipped ${r.skippedDuplicates} already in your vault` : ''}`, 'success');
+      onClose();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Import from an Aegis backup"
+      onClose={onClose}
+      dismissable={!busy}
+      footer={
+        <>
+          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" onClick={() => void merge()} disabled={busy || !fileName || !password}>
+            {busy ? <Spinner /> : null} Import
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-neutral-300">Adds the logins from a backup to your current vault. Logins you already have are skipped.</p>
+        <button type="button" className="btn-secondary w-full" onClick={() => void choose()}>
+          <UploadIcon /> {fileName ?? 'Choose backup file'}
+        </button>
+        {fileName ? <PasswordField label="Master password of the backup" value={password} onChange={setPassword} onEnter={() => void merge()} /> : null}
+        {error ? <Banner kind="error">{error}</Banner> : null}
+      </div>
+    </Modal>
+  );
+}

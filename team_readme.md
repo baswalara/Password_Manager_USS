@@ -20,31 +20,31 @@ Our development must be incremental. We do not build everything at once. For eve
 - [x] **PHASE 3**: Security Architecture & Data Flow
 
 ### Prototype & Core
-- [ ] **PHASE 4**: UI wireframes/prototype (Minimal, vibrant, modern)
-- [ ] **PHASE 5**: Cryptographic core (Argon2id, AEAD, HKDF, RNG)
-- [ ] **PHASE 6**: Vault format (Versioned `.enc` header + payload)
-- [ ] **PHASE 7**: Authentication (Derived keys handling)
-- [ ] **PHASE 8**: Lock state (Session management)
+- [x] **PHASE 4**: UI wireframes/prototype (Minimal, vibrant, modern)
+- [x] **PHASE 5**: Cryptographic core (Argon2id, AEAD, HKDF, RNG)
+- [x] **PHASE 6**: Vault format (Versioned `.enc` header + payload)
+- [x] **PHASE 7**: Authentication (Derived keys handling)
+- [x] **PHASE 8**: Lock state (Session management)
 
 ### Features (Securely Built)
-- [ ] **PHASE 9**: Credential CRUD (Create, Read, Update, Delete)
-- [ ] **PHASE 10**: Search
-- [ ] **PHASE 11**: Password generator & Passphrase generator
-- [ ] **PHASE 12**: Clipboard security (Timeout clearing)
-- [ ] **PHASE 13**: Auto-lock (Inactivity timeouts)
-- [ ] **PHASE 14**: Atomic writes (Crash-safe saving)
-- [ ] **PHASE 15**: TOTP (Parsing and generation)
-- [ ] **PHASE 16**: Password reuse/weak-password analysis
-- [ ] **PHASE 17**: Encrypted backup/restore
-- [ ] **PHASE 18**: CSV import (with plaintext warnings)
-- [ ] **PHASE 19**: Biometric provider (Native OS integrations only)
-- [ ] **PHASE 20**: Chrome Native Messaging (Strict IPC bridging)
+- [x] **PHASE 9**: Credential CRUD (Create, Read, Update, Delete)
+- [x] **PHASE 10**: Search
+- [x] **PHASE 11**: Password generator & Passphrase generator
+- [x] **PHASE 12**: Clipboard security (Timeout clearing)
+- [x] **PHASE 13**: Auto-lock (Inactivity timeouts)
+- [x] **PHASE 14**: Atomic writes (Crash-safe saving)
+- [x] **PHASE 15**: TOTP (Parsing and generation)
+- [x] **PHASE 16**: Password reuse/weak-password analysis
+- [x] **PHASE 17**: Encrypted backup/restore
+- [x] **PHASE 18**: CSV import (with plaintext warnings)
+- [x] **PHASE 19**: Biometric provider (Native OS integrations only)
+- [x] **PHASE 20**: Chrome Native Messaging (Strict IPC bridging)
 
 ### Hardening & Usability
-- [ ] **PHASE 21**: Security testing (Tamper, lock-bypass, input validation)
+- [x] **PHASE 21**: Security testing (Tamper, lock-bypass, input validation)
 - [ ] **PHASE 22**: Usability study (Evaluate prototype with real users)
-- [ ] **PHASE 23**: Bug fixing (From usability and security findings)
-- [ ] **PHASE 24**: Regression testing
+- [x] **PHASE 23**: Bug fixing (From usability and security findings)
+- [x] **PHASE 24**: Regression testing
 - [ ] **PHASE 25**: Final hardening & Demo Preparation
 
 ## Security Testing Requirements
@@ -55,8 +55,25 @@ The team must build tests for:
 - Crash recovery (simulated interrupts)
 - Input validation & Fuzzing (CSV, Vault parser, IPC)
 
+## Status (2 Oct 2026)
+
+Phases 1–21, 23 and 24 are implemented and tested (see `README.md` and `password-manager/docs/`).
+Remaining: **Phase 22** (usability study with real participants – Phase I deliverable) and
+**Phase 25** (final hardening & demo preparation). Before every submission run:
+
+```bash
+password-manager/scripts/security-check.sh
+```
+
+```bash
+password-manager/scripts/run-e2e.sh
+```
+
 ## Rules for Developers
 1. **Never store the master password**.
 2. **Never expose the DEK to the frontend**.
 3. **Never log secrets**.
 4. **Never write a feature without a test**.
+5. **Never move a security decision into the UI** – the webview is untrusted.
+6. **Every new IPC command** must be added to `src-tauri/build.rs` *and* `capabilities/main.json`, take typed input, and get a test.
+7. **Every fixed bug** gets a row in `docs/bug-register.md` and a regression test.

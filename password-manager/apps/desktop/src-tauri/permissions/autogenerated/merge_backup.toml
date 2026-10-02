@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-merge-backup"
+description = "Enables the merge_backup command without any pre-configured scope."
+commands.allow = ["merge_backup"]
+
+[[permission]]
+identifier = "deny-merge-backup"
+description = "Denies the merge_backup command without any pre-configured scope."
+commands.deny = ["merge_backup"]

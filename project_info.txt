@@ -25,11 +25,14 @@ The file that actually holds your passwords is encrypted using **AEAD (XChaCha20
 **D. Atomic Writes (Crash Protection)**
 If your laptop loses power at the exact millisecond you are saving a new password, standard apps would corrupt your entire file, losing all your passwords. We implemented an "Atomic Write" strategy. It writes the new vault to a temporary file first. Only when it proves the temporary file is 100% perfect does it instantly swap it with the old file. You can never lose data to a crash.
 
-**E. Safe Biometrics (No Webcam Hacking)**
-Instead of building a custom webcam face-scanner in the app (which hackers can easily bypass with a photo of you), we rely on your computer's hardware enclave (like Windows Hello or Apple Face ID). Your biometric data never actually touches our app; the OS just gives our app a secure "thumbs up" to unwrap the keys.
+**E. Honest Biometrics (No Fake Unlock)**
+A biometric unlock is only safe if the operating system releases a stored key *only* after a fingerprint/face check done by secure hardware (Windows Hello with a TPM, Apple Secure Enclave). Linux can verify a fingerprint, but has no such key release – the key would have to sit in the login keyring, readable by any program of the user. So the app ships a biometric *provider interface* and, on Linux, honestly reports "not available" instead of offering a check that could be bypassed. (The first UI prototype "unlocked" after an unverified browser WebAuthn call – a complete bypass that has been removed; see docs/bug-register.md, BUG-002.)
 
 **F. Chrome Extension Walls**
-Browser extensions are notoriously easy to hack via malicious websites. Our Chrome extension is designed so that it **cannot** store your vault. If a malicious website attacks the extension, there is nothing for it to steal. It must request a specific password from the desktop Rust Core via a tightly restricted "Native Messaging" bridge, and the core must approve it first.
+Browser extensions are notoriously easy to hack via malicious websites. Our Chrome extension is designed so that it **cannot** store your vault. If a malicious website attacks the extension, there is nothing for it to steal. It asks the desktop Rust Core through a tightly restricted "Native Messaging" bridge; you approve each website in the desktop app, logins are offered only for the exact site, and the desktop app copies the password to the clipboard itself – the extension never sees it.
+
+**G. More protections built in**
+Brute-force throttling that survives restarts and cannot be reset by deleting a file; automatic locking on inactivity, sleep and screen lock; clipboard auto-clearing; a one-time recovery key; encrypted backups; a security dashboard for weak/reused passwords; and every vault key is replaced when the master password changes.
 
 ### Summary
 In simple terms: You have a beautiful UI on top, but beneath it is a paranoid, highly-structured Rust backend that encrypts everything, checks for tampering, erases secrets from memory immediately, and assumes every request could be an attack.

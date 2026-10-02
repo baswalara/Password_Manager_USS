@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Aegis Vault",
+  "version": "1.0.0",
+  "description": "Copy logins from your local Aegis Vault for the site you are on. The vault never leaves the desktop app.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsNPX1OXme5PBbuRmPKt64mGS3896Yf3vMJkYPySUydwpPbFGiw5wY8rpfH3Bct9NL62jNhzdm4RNWB7mNG3xFxnw9AXc4lP6M9nLaHTHllH/OckO9DyjvAWumoNsmt1x3EdByQGmYzKx5ix3kpzurXiJW+xLVJyklmk9761nrAMnqfCE2bU/Rovazmqtl5ZkSSsXNs271NYIA1UUwBGl3QNg+RMi0VHYipxZZK9BAP3MwdTlwg9VB/+qcGofL+qwP2oa9rtEXptAaX4N0CuJkZki5KSVU0hABIYnw/r4GbFQ9nLDRMxcpw1XPiAsF74/BqSoFBxU/qinb2x4aqYQNQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "nativeMessaging",
+    "activeTab"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Aegis Vault",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  }
+}

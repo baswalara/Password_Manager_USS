@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-acknowledge-recovery-key"
+description = "Enables the acknowledge_recovery_key command without any pre-configured scope."
+commands.allow = ["acknowledge_recovery_key"]
+
+[[permission]]
+identifier = "deny-acknowledge-recovery-key"
+description = "Denies the acknowledge_recovery_key command without any pre-configured scope."
+commands.deny = ["acknowledge_recovery_key"]

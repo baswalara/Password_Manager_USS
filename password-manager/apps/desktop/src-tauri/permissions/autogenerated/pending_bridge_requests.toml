@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pending-bridge-requests"
+description = "Enables the pending_bridge_requests command without any pre-configured scope."
+commands.allow = ["pending_bridge_requests"]
+
+[[permission]]
+identifier = "deny-pending-bridge-requests"
+description = "Denies the pending_bridge_requests command without any pre-configured scope."
+commands.deny = ["pending_bridge_requests"]

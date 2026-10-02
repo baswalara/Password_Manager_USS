@@ -1,0 +1,161 @@
+:root {
+  color-scheme: dark;
+  --bg: #0a0a0a;
+  --card: #171717;
+  --border: #262626;
+  --text: #f5f5f5;
+  --muted: #a3a3a3;
+  --accent: #4f46e5;
+  --accent-hover: #6366f1;
+  --warn: #fbbf24;
+  --error: #f87171;
+  --ok: #34d399;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  width: 360px;
+  min-height: 160px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif;
+  user-select: none;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  flex: 1;
+  font-weight: 700;
+}
+
+.site {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+
+.label {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.origin {
+  font-family: ui-monospace, 'DejaVu Sans Mono', monospace;
+  word-break: break-all;
+}
+
+main {
+  padding: 12px 14px;
+}
+
+.message {
+  margin: 4px 0;
+  color: var(--muted);
+}
+
+.message.error {
+  color: var(--error);
+}
+
+.message.warn {
+  color: var(--warn);
+}
+
+.message.ok {
+  color: var(--ok);
+}
+
+.login {
+  padding: 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.login .title {
+  font-weight: 600;
+}
+
+.login .user {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+button {
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--text);
+  background: #262626;
+}
+
+button:hover {
+  background: #333;
+}
+
+button.primary {
+  background: var(--accent);
+}
+
+button.primary:hover {
+  background: var(--accent-hover);
+}
+
+button.ghost {
+  background: transparent;
+  color: var(--muted);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+}
+
+footer {
+  padding: 8px 14px 12px;
+  color: #737373;
+  font-size: 11px;
+}
+
+code {
+  user-select: text;
+  font-size: 11px;
+  background: #262626;
+  padding: 1px 4px;
+  border-radius: 4px;
+}

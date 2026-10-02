@@ -1,0 +1,48 @@
+# Coverage-guided fuzzing with libFuzzer (needs nightly Rust + cargo-fuzz):
+#   rustup toolchain install nightly
+#   cargo install cargo-fuzz --locked
+#   cd tests/fuzz && cargo +nightly fuzz run vault_parser -- -max_total_time=300
+# The stable, always-on property-based fuzzers live in tests/security/fuzz.rs.
+[package]
+name = "aegis-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aegis-vault = { path = "../../crates/vault" }
+aegis-backup = { path = "../../crates/backup" }
+aegis-totp = { path = "../../crates/totp" }
+aegis-ipc = { path = "../../crates/ipc" }
+aegis-auth = { path = "../../crates/auth" }
+
+# Standalone workspace: not part of the main build (libFuzzer needs nightly).
+[workspace]
+
+[[bin]]
+name = "vault_parser"
+path = "fuzz_targets/vault_parser.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "csv_import"
+path = "fuzz_targets/csv_import.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "totp_uri"
+path = "fuzz_targets/totp_uri.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "bridge_message"
+path = "fuzz_targets/bridge_message.rs"
+test = false
+doc = false

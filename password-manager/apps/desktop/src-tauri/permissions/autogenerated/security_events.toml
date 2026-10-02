@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-security-events"
+description = "Enables the security_events command without any pre-configured scope."
+commands.allow = ["security_events"]
+
+[[permission]]
+identifier = "deny-security-events"
+description = "Denies the security_events command without any pre-configured scope."
+commands.deny = ["security_events"]

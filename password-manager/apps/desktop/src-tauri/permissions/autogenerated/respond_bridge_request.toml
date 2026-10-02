@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-respond-bridge-request"
+description = "Enables the respond_bridge_request command without any pre-configured scope."
+commands.allow = ["respond_bridge_request"]
+
+[[permission]]
+identifier = "deny-respond-bridge-request"
+description = "Denies the respond_bridge_request command without any pre-configured scope."
+commands.deny = ["respond_bridge_request"]

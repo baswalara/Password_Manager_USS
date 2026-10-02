@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-restore-previous-version"
+description = "Enables the restore_previous_version command without any pre-configured scope."
+commands.allow = ["restore_previous_version"]
+
+[[permission]]
+identifier = "deny-restore-previous-version"
+description = "Denies the restore_previous_version command without any pre-configured scope."
+commands.deny = ["restore_previous_version"]

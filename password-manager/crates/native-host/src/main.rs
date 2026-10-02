@@ -1,0 +1,218 @@
+//! `aegis-native-host` – Chrome Native Messaging host for Aegis Vault.
+//!
+//! Chrome starts this process when the Aegis Vault extension calls
+//! `chrome.runtime.sendNativeMessage`. It is deliberately tiny and holds no
+//! secrets and no vault access of its own:
+//!
+//! 1. Refuses to run for any caller other than the pinned extension id
+//!    (Chrome passes the caller origin as the first argument; the browser
+//!    also enforces `allowed_origins` in the host manifest).
+//! 2. Reads length-prefixed messages (max 16 KiB each) from stdin.
+//! 3. Parses them into the closed [`ExtensionRequest`] enum (unknown commands
+//!    or fields are rejected) and validates origins and ids.
+//! 4. Relays the request to the desktop app over a per-user Unix socket,
+//!    after checking that the socket is owned by the same OS user.
+//! 5. Returns the desktop app's validated response.
+//!
+//! Secrets never pass through this process: "copy" requests make the desktop
+//! app write to the OS clipboard itself after the user approved the site.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::time::Duration;
+
+use aegis_ipc::bridge::{
+    allowed_caller_origin, BridgeErrorCode, BridgeResponse, ExtensionRequest, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
+};
+
+/// How long to wait for the desktop app (it may be waiting for the user to approve).
+const DESKTOP_TIMEOUT: Duration = Duration::from_secs(75);
+
+fn main() {
+    let caller = std::env::args().nth(1).unwrap_or_default();
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    if caller != allowed_caller_origin() {
+        let _ = write_message(&mut out, &BridgeResponse::error(BridgeErrorCode::Invalid));
+        std::process::exit(1);
+    }
+
+    loop {
+        let message = match read_message(&mut input) {
+            Ok(Some(m)) => m,
+            Ok(None) => break,
+            Err(_) => {
+                // Oversized or truncated frame: answer once and stop reading
+                // (the rest of the stream cannot be trusted to be in sync).
+                let _ = write_message(&mut out, &BridgeResponse::error(BridgeErrorCode::Invalid));
+                break;
+            }
+        };
+        let response = handle(&message);
+        if write_message(&mut out, &response).is_err() {
+            break;
+        }
+    }
+}
+
+/// Reads one native-messaging frame (`u32` native-endian length + body).
+/// Returns `Ok(None)` on a clean end of input.
+fn read_message(r: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+    let mut len_buf = [0u8; 4];
+    match r.read_exact(&mut len_buf) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_ne_bytes(len_buf) as usize;
+    if len == 0 || len > MAX_REQUEST_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid frame length"));
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf)?;
+    Ok(Some(buf))
+}
+
+/// Writes one native-messaging frame.
+fn write_message(w: &mut impl Write, response: &BridgeResponse) -> io::Result<()> {
+    let mut body = serde_json::to_vec(response).map_err(|_| io::Error::other("encode"))?;
+    if body.len() > MAX_RESPONSE_BYTES {
+        body = serde_json::to_vec(&BridgeResponse::error(BridgeErrorCode::Internal))
+            .map_err(|_| io::Error::other("encode"))?;
+    }
+    let len = u32::try_from(body.len()).map_err(|_| io::Error::other("too large"))?;
+    w.write_all(&len.to_ne_bytes())?;
+    w.write_all(&body)?;
+    w.flush()
+}
+
+fn handle(message: &[u8]) -> BridgeResponse {
+    match ExtensionRequest::parse(message) {
+        Ok(request) => forward(request).unwrap_or_else(BridgeResponse::error),
+        Err(code) => BridgeResponse::error(code),
+    }
+}
+
+#[cfg(unix)]
+fn forward(request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode> {
+    use std::os::unix::net::UnixStream;
+
+    use aegis_ipc::bridge::{socket_path, BridgeEnvelope, PROTOCOL_VERSION};
+
+    let path = socket_path().ok_or(BridgeErrorCode::Unavailable)?;
+    let stream = UnixStream::connect(&path).map_err(|_| BridgeErrorCode::Unavailable)?;
+    verify_server_is_same_user(&stream)?;
+    stream
+        .set_read_timeout(Some(DESKTOP_TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))))
+        .map_err(|_| BridgeErrorCode::Unavailable)?;
+
+    let mut line =
+        serde_json::to_vec(&BridgeEnvelope { v: PROTOCOL_VERSION, request }).map_err(|_| BridgeErrorCode::Internal)?;
+    line.push(b'\n');
+    (&stream).write_all(&line).map_err(|_| BridgeErrorCode::Unavailable)?;
+
+    let mut reader = BufReader::new((&stream).take(MAX_RESPONSE_BYTES as u64 + 1));
+    let mut response = Vec::new();
+    reader.read_until(b'\n', &mut response).map_err(|_| BridgeErrorCode::Unavailable)?;
+    if response.last() != Some(&b'\n') || response.len() > MAX_RESPONSE_BYTES {
+        return Err(BridgeErrorCode::Internal);
+    }
+    response.pop();
+    serde_json::from_slice::<BridgeResponse>(&response).map_err(|_| BridgeErrorCode::Internal)
+}
+
+#[cfg(not(unix))]
+fn forward(_request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode> {
+    Err(BridgeErrorCode::Unavailable)
+}
+
+/// The socket lives in the user's private runtime directory, but we still
+/// confirm with the kernel (`SO_PEERCRED`) that the listening process runs
+/// as the same user, so another account cannot impersonate the desktop app.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn verify_server_is_same_user(stream: &std::os::unix::net::UnixStream) -> Result<(), BridgeErrorCode> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `stream` owns a valid socket fd; `cred` is a correctly sized,
+    // writable `ucred` and `len` holds its size, as SO_PEERCRED requires.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let me = unsafe { libc::getuid() };
+    if rc == 0 && cred.uid == me {
+        Ok(())
+    } else {
+        Err(BridgeErrorCode::Unavailable)
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn verify_server_is_same_user(_stream: &std::os::unix::net::UnixStream) -> Result<(), BridgeErrorCode> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(body: &[u8]) -> Vec<u8> {
+        let mut v = (body.len() as u32).to_ne_bytes().to_vec();
+        v.extend_from_slice(body);
+        v
+    }
+
+    #[test]
+    fn reads_frames_and_detects_eof() {
+        let mut data = frame(br#"{"type":"PING"}"#);
+        data.extend(frame(br#"{"type":"STATUS"}"#));
+        let mut r = &data[..];
+        assert_eq!(read_message(&mut r).unwrap().unwrap(), br#"{"type":"PING"}"#);
+        assert_eq!(read_message(&mut r).unwrap().unwrap(), br#"{"type":"STATUS"}"#);
+        assert!(read_message(&mut r).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_oversized_or_zero_frames_without_allocating() {
+        let mut huge = (u32::MAX).to_ne_bytes().to_vec();
+        huge.extend_from_slice(b"x");
+        assert!(read_message(&mut &huge[..]).is_err());
+        let zero = 0u32.to_ne_bytes();
+        assert!(read_message(&mut &zero[..]).is_err());
+        let truncated = frame(b"{\"type\":\"PING\"}");
+        assert!(read_message(&mut &truncated[..truncated.len() - 3]).is_err());
+    }
+
+    #[test]
+    fn invalid_requests_never_reach_the_desktop() {
+        for bad in
+            [&br#"{"type":"EXEC","cmd":"id"}"#[..], b"garbage", br#"{"type":"LIST_MATCHES","origin":"http://x.com"}"#]
+        {
+            match handle(bad) {
+                BridgeResponse::Error { code, .. } => assert_eq!(code, BridgeErrorCode::Invalid),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn response_frame_roundtrip() {
+        let mut out = Vec::new();
+        write_message(&mut out, &BridgeResponse::error(BridgeErrorCode::Locked)).unwrap();
+        let len = u32::from_ne_bytes(out[..4].try_into().unwrap()) as usize;
+        assert_eq!(len, out.len() - 4);
+        let parsed: BridgeResponse = serde_json::from_slice(&out[4..]).unwrap();
+        assert_eq!(parsed, BridgeResponse::error(BridgeErrorCode::Locked));
+    }
+}
