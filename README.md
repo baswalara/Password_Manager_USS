@@ -73,31 +73,54 @@ What the scripts install:
 
 The first app build compiles the Rust core and takes a few minutes; later starts are fast.
 
-### Hosting Aegis Vault for peer testing (VM checklist)
+### Hosting Aegis Vault for peer testing (VM guide)
 
-The development build is **not** a hardened build. For a VM that other people will attack:
+The development build (`./start.sh`) is **not** hardened: it has the web inspector enabled (any IPC
+command can be called from its console), loads the UI from the Vite dev server on `127.0.0.1:1420`,
+and honours the debug-only variables `AEGIS_VAULT_DATA_DIR`, `AEGIS_SIMULATED_BIOMETRIC` and
+`TAURI_WEBVIEW_AUTOMATION`. For a VM that other people will attack, set it up like this
+(Ubuntu 22.04+ with the default **GNOME / Wayland** session; testers log in as the same desktop
+user, without root):
 
-1. **Run the release package only** (`./start.sh --build`, then `sudo apt install ./…/Aegis Vault_1.0.0_amd64.deb`
-   and start `aegis-vault`). Never expose `./start.sh` / `npm run app:dev`: debug builds have the web
-   inspector enabled (any IPC command can be called from its console), load the UI from the Vite dev
-   server on `127.0.0.1:1420`, and honour the debug-only variables `AEGIS_VAULT_DATA_DIR`,
-   `AEGIS_SIMULATED_BIOMETRIC` and `TAURI_WEBVIEW_AUTOMATION`.
-2. **Use a GNOME session** (Ubuntu default). Screen-lock locking needs systemd-logind and OS idle time
-   needs GNOME's Mutter idle monitor; on XFCE/KDE/xrdp sessions both silently fall back (see
-   [known limitations](password-manager/docs/security/known-limitations.md#auto-lock)).
-3. **Give the demo vault a strong master password** (≥ 4 random words). Testers logged in as the
-   same user can copy `vault.enc` and guess offline – Argon2id is then the only defence.
-4. Register the browser bridge for the installed app (`password-manager/scripts/install-native-host.sh`
-   with no arguments) and load the extension from `password-manager/apps/extension/dist`.
-5. Harden the machine as root:
-   `sudo bash password-manager/scripts/harden-vm.sh --user <desktop user>` checks everything and
-   changes nothing; add `--apply` to set `kernel.yama.ptrace_scope = 2`, disable core dumps of
-   privileged processes and re-enable Wayland, and `--disable-swap` to turn off unencrypted swap.
-   It also reports a user-writable app binary, a bridge pointing at a source checkout, plaintext
-   CSV exports and debug variables in login scripts. Then open **Settings → How your vault is
-   protected** in the app: it must show no environment warnings.
-6. Run `password-manager/scripts/security-check.sh` on the exact commit you deploy, and fill in the
-   release-key fingerprint below before handing out signed builds.
+```bash
+# 1. Build the release package on the VM (installs Rust, Node and system libraries if missing)
+./start.sh --build
+
+# 2. Install it as root, so testers cannot replace the program files
+sudo apt install ./password-manager/target/release/bundle/deb/Aegis\ Vault_1.0.0_amd64.deb
+
+# 3. Check the machine (changes nothing), then fix what can be fixed. Re-run until it reports 0 warnings.
+sudo bash password-manager/scripts/harden-vm.sh --user <desktop user>
+sudo bash password-manager/scripts/harden-vm.sh --user <desktop user> --apply
+sudo bash password-manager/scripts/harden-vm.sh --user <desktop user> --apply --disable-swap   # optional
+
+# 4. As the desktop user: register the browser bridge for the installed app and build the extension
+password-manager/scripts/install-native-host.sh
+cd password-manager/apps/extension && npm ci && npm run build      # load apps/extension/dist in Chrome
+
+# 5. Start the installed app (never `./start.sh` or `npm run app:dev` on this machine)
+aegis-vault
+```
+
+What the hardening script does with `--apply`: sets `kernel.yama.ptrace_scope = 2` (no program can
+attach a debugger to the app or its WebKit process) and `fs.suid_dumpable = 0`, re-enables Wayland in
+GDM if it was switched off (on X11 any program can read keystrokes, screen and clipboard), and with
+`--disable-swap` turns off unencrypted swap. Changed files are backed up as `<file>.aegis-bak`.
+Without `--apply` it only reports: app binaries the user can overwrite, a browser bridge pointing at a
+source checkout, plaintext password CSV exports, debug variables in login scripts.
+
+Before testers arrive:
+
+1. In the app open **Settings → How your vault is protected**: it must show **no** environment warnings.
+2. Check the launch protection (release build only): `LD_PRELOAD=/nonexistent.so aegis-vault` starts
+   normally (the variable is removed), `strace -f aegis-vault` refuses to start.
+3. Give the demo vault a strong master password (≥ 4 random words). Testers logged in as the same
+   user can copy `vault.enc` and guess offline – Argon2id is then the only defence.
+4. Run `password-manager/scripts/security-check.sh` and `password-manager/scripts/run-e2e.sh` on the
+   exact commit you deploy, and fill in the release-key fingerprint below before handing out signed builds.
+
+Other desktops (XFCE, KDE, xrdp) work, but auto-lock then relies on activity in the app window only
+(see [known limitations](password-manager/docs/security/known-limitations.md#auto-lock)).
 
 ## Platform support
 
@@ -471,6 +494,13 @@ script: on Windows run it from Git Bash, or run `cargo test --workspace` directl
 password-manager/scripts/security-check.sh
 ```
 
+Check a Linux machine that testers will use (read-only unless `--apply` is given; needs root; see
+[Hosting Aegis Vault for peer testing](#hosting-aegis-vault-for-peer-testing-vm-guide)):
+
+```bash
+sudo bash password-manager/scripts/harden-vm.sh --user <desktop user>
+```
+
 Individual suites:
 
 ```bash
@@ -546,7 +576,7 @@ USS_Project/
     │   └── fuzz/                  cargo-fuzz targets (nightly Rust)
     ├── release-signing/           public release key (allowed_signers)
     ├── deny.toml                  cargo-deny policy (licences, sources)
-    ├── scripts/                   security-check, run-e2e, run-fuzz, make-release, install-native-host (.sh/.ps1), start-windows.ps1
+    ├── scripts/                   security-check, run-e2e, run-fuzz, make-release, harden-vm (Linux test VMs), install-native-host (.sh/.ps1), start-windows.ps1
     └── docs/
         ├── README.md              index of all documentation
         ├── user-guide.md          end-user guide (submitted with the executable)
@@ -590,4 +620,8 @@ USS_Project/
 | Extension says "Could not reach Aegis Vault" | Desktop app running and unlocked? "Allow the browser extension" on? Re-run `scripts/install-native-host.sh` (Linux) or `scripts\install-native-host.ps1` (Windows) for the build you are running |
 | Forgot master password | Lock screen → "Use your recovery key" |
 | Windows: the vault locks when a UAC prompt appears | Expected: the secure desktop counts as a locked screen. Turn off "Lock when my screen locks" if this bothers you |
-| Vault reported as damaged | Use "Restore the previous version" or restore an encrypted backup — nothing is deleted |
+| Vault reported as damaged | Use "Restore the previous version" or restore an encrypted backup — nothing is deleted. "Restore the previous version" is offered only when the current vault file is really damaged |
+| Release build prints "refused to start: it is running under a debugger or tracer" | Start `aegis-vault` normally, without `strace`/`gdb`. Development builds (`./start.sh`) are not affected |
+| Release build prints "refused to start: unsafe environment variables could not be removed" | Start it from a clean environment: `env -u LD_PRELOAD -u GTK_MODULES aegis-vault` (the app normally removes such variables and restarts itself) |
+| Settings shows "This computer weakens some of these protections" | Log in with a Wayland session and run `sudo bash password-manager/scripts/harden-vm.sh --user <you> --apply` |
+| `harden-vm.sh` reports warnings after `--apply` | Wayland needs a new login; a source-checkout binary needs the `.deb` installed; remove the listed CSV files and login-script variables yourself |
