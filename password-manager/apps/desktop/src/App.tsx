@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { DevicePinPrompt } from './components/DevicePinPrompt';
 import { Banner, Spinner } from './components/ui';
 import { api, errorMessage, events, onLockedError } from './lib/api';
 import type { AppStatus, LockReason, UnlockResult } from './lib/types';
@@ -64,34 +65,43 @@ export function App() {
     };
   }, [refresh]);
 
-  switch (screen.kind) {
-    case 'loading':
-      return (
-        <div className="flex h-full items-center justify-center text-neutral-500">
-          <Spinner className="h-6 w-6" />
-        </div>
-      );
-    case 'error':
-      return (
-        <div className="flex h-full items-center justify-center p-8">
-          <Banner kind="error">{screen.message}</Banner>
-        </div>
-      );
-    case 'welcome':
-      return <Welcome onCreate={() => setScreen({ kind: 'create' })} onRestore={() => setScreen({ kind: 'restore', from: 'welcome' })} />;
-    case 'create':
-      return <CreateVault onCreated={(key) => setScreen({ kind: 'recovery-key', key, reason: 'created' })} onBack={() => setScreen({ kind: 'welcome' })} />;
-    case 'restore':
-      return <RestoreBackup onRestored={(r) => setScreen({ kind: 'vault', unlockInfo: r })} onBack={() => void refresh()} />;
-    case 'recovery-key':
-      return <RecoveryKeyScreen recoveryKey={screen.key} reason={screen.reason} onDone={() => setScreen({ kind: 'vault', unlockInfo: null })} />;
-    case 'unlock':
-      return <Unlock status={screen.status} reason={screen.reason} onUnlocked={(r) => setScreen({ kind: 'vault', unlockInfo: r })} onForgot={() => setScreen({ kind: 'recover' })} />;
-    case 'recover':
-      return <Recover onRecovered={(key) => setScreen({ kind: 'recovery-key', key, reason: 'rotated' })} onBack={() => void refresh()} />;
-    case 'damaged':
-      return <Damaged status={screen.status} onResolved={() => void refresh()} onRestoreBackup={() => setScreen({ kind: 'restore', from: 'damaged' })} />;
-    case 'vault':
-      return <Shell unlockInfo={screen.unlockInfo} onLock={() => void refresh('manual')} onRecoveryKey={(key) => setScreen({ kind: 'recovery-key', key, reason: 'rotated' })} />;
+  return (
+    <>
+      {renderScreen()}
+      <DevicePinPrompt />
+    </>
+  );
+
+  function renderScreen() {
+    switch (screen.kind) {
+      case 'loading':
+        return (
+          <div className="flex h-full items-center justify-center text-neutral-500">
+            <Spinner className="h-6 w-6" />
+          </div>
+        );
+      case 'error':
+        return (
+          <div className="flex h-full items-center justify-center p-8">
+            <Banner kind="error">{screen.message}</Banner>
+          </div>
+        );
+      case 'welcome':
+        return <Welcome onCreate={() => setScreen({ kind: 'create' })} onRestore={() => setScreen({ kind: 'restore', from: 'welcome' })} />;
+      case 'create':
+        return <CreateVault onCreated={(key) => setScreen({ kind: 'recovery-key', key, reason: 'created' })} onBack={() => setScreen({ kind: 'welcome' })} />;
+      case 'restore':
+        return <RestoreBackup onRestored={(r) => setScreen({ kind: 'vault', unlockInfo: r })} onBack={() => void refresh()} />;
+      case 'recovery-key':
+        return <RecoveryKeyScreen recoveryKey={screen.key} reason={screen.reason} onDone={() => setScreen({ kind: 'vault', unlockInfo: null })} />;
+      case 'unlock':
+        return <Unlock status={screen.status} reason={screen.reason} onUnlocked={(r) => setScreen({ kind: 'vault', unlockInfo: r })} onForgot={() => setScreen({ kind: 'recover' })} />;
+      case 'recover':
+        return <Recover onRecovered={(key) => setScreen({ kind: 'recovery-key', key, reason: 'rotated' })} onBack={() => void refresh()} />;
+      case 'damaged':
+        return <Damaged status={screen.status} onResolved={() => void refresh()} onRestoreBackup={() => setScreen({ kind: 'restore', from: 'damaged' })} />;
+      case 'vault':
+        return <Shell unlockInfo={screen.unlockInfo} onLock={() => void refresh('manual')} onRecoveryKey={(key) => setScreen({ kind: 'recovery-key', key, reason: 'rotated' })} />;
+    }
   }
 }

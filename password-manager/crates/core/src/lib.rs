@@ -27,22 +27,25 @@ mod error;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use aegis_auth::{check_master_password, normalize_secret_input, RecoveryKey, UnlockGuard, MAX_MASTER_CHARS};
+use aegis_auth::{
+    check_master_password, normalize_secret_input, GenerationWitness, RecoveryKey, UnlockGuard, MAX_MASTER_CHARS,
+};
 use aegis_backup::{export_backup, read_backup, CsvImport, CsvRow};
+use aegis_biometric::{BiometricAvailability, BiometricError, BiometricProvider};
 use aegis_crypto::encoding::hex_encode;
 use aegis_crypto::kdf::KdfParams;
 use aegis_crypto::{random, SecretKey, SecretString};
 use aegis_ipc::bridge::{BridgeMatch, CopyField, MAX_MATCHES};
 use aegis_ipc::dto::{
-    AppStatus, BiometricDto, CredentialDetail, CredentialInput, CredentialSummary, EventDto, GeneratedDto,
-    ImportOutcome, ImportPreview, ImportRowPreview, RecoveryKeyDto, RevealedSecret, SecretField, SecurityReport,
-    SettingsDto, StrengthDto, UnlockResult, VaultState,
+    AppStatus, BiometricDto, CredentialDetail, CredentialInput, CredentialSummary, DeviceSlotDto, DeviceUnlockInfo,
+    EventDto, GeneratedDto, ImportOutcome, ImportPreview, ImportRowPreview, RecoveryKeyDto, RevealedSecret,
+    SecretField, SecurityReport, SettingsDto, StrengthDto, UnlockResult, VaultState,
 };
 use aegis_ipc::origin::{display_host, Origin};
 use aegis_password::{estimate, generate_passphrase, generate_password, PassphrasePolicy, PasswordPolicy};
-use aegis_vault::format::{self, ParsedVault, VaultKeySlots};
+use aegis_vault::format::{self, DeviceSlot, ParsedVault, VaultKeySlots, MAX_DEVICE_SLOTS};
 use aegis_vault::model::{MAX_CREDENTIALS, MAX_PASSWORD_HISTORY};
 use aegis_vault::{
     now_unix, validate, Credential, EventKind, PasswordHistoryEntry, Settings, VaultData, VaultError, VaultStore,
@@ -55,6 +58,9 @@ pub use error::CoreError;
 pub type Result<T> = std::result::Result<T, CoreError>;
 
 /// Seconds after which a password counts as "old" in the security report.
+/// Repeated copies/reveals of the same field are logged at most this often.
+const ACCESS_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
 const OLD_PASSWORD_SECS: i64 = 365 * 24 * 3600;
 /// Upper bound on secrets accepted for unlock (larger input is rejected
 /// without running the KDF).
@@ -68,6 +74,9 @@ struct Session {
     data: VaultData,
     strength_cache: HashMap<String, u8>,
     approved_origins: HashSet<String>,
+    /// Last time an access event was logged per (kind, credential, field), so
+    /// repeated copies do not rewrite the vault every second.
+    access_logged: HashMap<(EventKind, String, &'static str), Instant>,
 }
 
 impl Session {
@@ -80,7 +89,21 @@ impl Session {
             data,
             strength_cache: HashMap::new(),
             approved_origins: HashSet::new(),
+            access_logged: HashMap::new(),
         }
+    }
+}
+
+fn device_slot_dto(d: &DeviceSlot) -> DeviceSlotDto {
+    DeviceSlotDto { id: d.id_hex(), kind: d.kind.clone(), label: d.label.clone(), created_at: d.created_at }
+}
+
+fn field_name(field: SecretField) -> &'static str {
+    match field {
+        SecretField::Username => "username",
+        SecretField::Password => "password",
+        SecretField::Notes => "secure note",
+        SecretField::Totp => "2FA code",
     }
 }
 
@@ -183,6 +206,10 @@ pub struct VaultService {
     serial: Mutex<()>,
     session: Mutex<Option<Session>>,
     guard: Mutex<UnlockGuard>,
+    /// Optional second rollback record outside the vault directory.
+    witness: Mutex<Option<GenerationWitness>>,
+    /// UNIX time at which the computer booted, if the platform told us.
+    boot_epoch: Mutex<Option<i64>>,
 }
 
 impl VaultService {
@@ -190,7 +217,15 @@ impl VaultService {
     /// ([`KdfParams::RECOMMENDED`] in production).
     pub fn new(store: VaultStore, kdf: KdfParams) -> Self {
         let guard = UnlockGuard::load(store.guard_path(), store.vault_exists());
-        Self { store, kdf, serial: Mutex::new(()), session: Mutex::new(None), guard: Mutex::new(guard) }
+        Self {
+            store,
+            kdf,
+            serial: Mutex::new(()),
+            session: Mutex::new(None),
+            guard: Mutex::new(guard),
+            witness: Mutex::new(None),
+            boot_epoch: Mutex::new(None),
+        }
     }
 
     /// The underlying store.
@@ -267,6 +302,28 @@ impl VaultService {
         f(s)
     }
 
+    /// Keeps a second generation record at `path`, which must be outside the
+    /// vault directory (e.g. the app's config directory), so that restoring an
+    /// old copy of the whole vault folder is still detected as a rollback.
+    pub fn set_generation_witness(&self, path: impl Into<std::path::PathBuf>) {
+        *lock(&self.witness) = Some(GenerationWitness::load(path));
+    }
+
+    /// Records a generation in the guard and the witness; `true` = rollback.
+    fn note_generation(&self, vault_id: &str, generation: u64) -> bool {
+        let in_guard = lock(&self.guard).note_generation(vault_id, generation);
+        let in_witness = lock(&self.witness).as_mut().is_some_and(|w| w.note(vault_id, generation));
+        in_guard || in_witness
+    }
+
+    /// Starts a new generation history (new or restored vault).
+    fn reset_generation(&self, vault_id: &str, generation: u64) {
+        lock(&self.guard).reset_for_new_vault(vault_id, generation);
+        if let Some(w) = lock(&self.witness).as_mut() {
+            w.reset(vault_id, generation);
+        }
+    }
+
     /// Persists `new_data` as the next generation; swaps it in only on success.
     fn commit(&self, s: &mut Session, new_data: VaultData) -> Result<()> {
         let next = s.generation.checked_add(1).ok_or(CoreError::Internal)?;
@@ -275,7 +332,7 @@ impl VaultService {
         s.generation = next;
         s.data = new_data;
         s.strength_cache.clear();
-        lock(&self.guard).note_generation(&hex_encode(&s.vault_id), next);
+        self.note_generation(&hex_encode(&s.vault_id), next);
         Ok(())
     }
 
@@ -316,7 +373,8 @@ impl VaultService {
         data.record(EventKind::VaultCreated, "");
         let bytes = format::encode(&vault_id, 1, &slots, &dek, &data)?;
         self.store.write_vault(&bytes)?;
-        lock(&self.guard).reset_for_new_vault(&hex_encode(&vault_id), 1);
+        self.reset_generation(&hex_encode(&vault_id), 1);
+        lock(&self.guard).note_password_unlock(self.boot_epoch());
         *lock(&self.session) = Some(Session::new(vault_id, 1, slots, dek, data));
         Ok(RecoveryKeyDto { recovery_key: SecretString::new(recovery.display().to_string()) })
     }
@@ -340,15 +398,33 @@ impl VaultService {
     }
 
     fn finish_unlock(&self, parsed: &ParsedVault, dek: SecretKey, kind: EventKind) -> Result<UnlockResult> {
+        self.finish_unlock_with_detail(parsed, dek, kind, "")
+    }
+
+    fn finish_unlock_labelled(&self, parsed: &ParsedVault, dek: SecretKey, label: &str) -> Result<UnlockResult> {
+        self.finish_unlock_with_detail(parsed, dek, EventKind::UnlockedWithDevice, label)
+    }
+
+    fn finish_unlock_with_detail(
+        &self,
+        parsed: &ParsedVault,
+        dek: SecretKey,
+        kind: EventKind,
+        detail: &str,
+    ) -> Result<UnlockResult> {
         // A slot that opens but a payload that fails authentication means
         // tampering: report it and do not count it as a password failure.
         let data = parsed.decrypt(&dek)?;
-        let (failures, rollback) = {
+        let failures = {
             let mut g = lock(&self.guard);
-            let failures = g.record_success();
-            let rollback = g.note_generation(&parsed.vault_id_hex(), parsed.generation);
-            (failures, rollback)
+            if kind != EventKind::UnlockedWithDevice {
+                // A master-password / recovery-key unlock opens a new window
+                // for device unlock (never the device unlock itself).
+                g.note_password_unlock(self.boot_epoch());
+            }
+            g.record_success()
         };
+        let rollback = self.note_generation(&parsed.vault_id_hex(), parsed.generation);
         let mut session = Session::new(parsed.vault_id, parsed.generation, parsed.slots.clone(), dek, data);
         let mut new_data = session.data.clone();
         if failures > 0 {
@@ -363,7 +439,7 @@ impl VaultService {
                 "the vault file was older than the last version opened on this device",
             );
         }
-        new_data.record(kind, "");
+        new_data.record(kind, detail);
         // Recording the events is best effort: a read-only disk must not prevent unlocking.
         let _ = self.commit(&mut session, new_data);
         *lock(&self.session) = Some(session);
@@ -435,7 +511,7 @@ impl VaultService {
             s.generation = next;
             s.data = new_data;
             s.strength_cache.clear();
-            lock(&self.guard).note_generation(&hex_encode(&s.vault_id), next);
+            self.note_generation(&hex_encode(&s.vault_id), next);
             Ok(RecoveryKeyDto { recovery_key: SecretString::new(recovery.display().to_string()) })
         })
     }
@@ -491,6 +567,138 @@ impl VaultService {
         if self.store.prev_exists() {
             let target = self.store.dir().join(format!("vault.prev.damaged-{}.enc", now_unix()));
             std::fs::rename(self.store.prev_path(), target).map_err(|_| CoreError::Io)?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ device unlock
+
+    /// Tells the service when the computer booted (UNIX seconds), so device
+    /// unlock can require the master password after every restart.
+    pub fn set_boot_epoch(&self, boot_epoch: i64) {
+        *lock(&self.boot_epoch) = Some(boot_epoch);
+    }
+
+    fn boot_epoch(&self) -> Option<i64> {
+        *lock(&self.boot_epoch)
+    }
+
+    /// Device slots usable with `provider` and whether device unlock is
+    /// allowed right now. Works while locked (reads only non-secret header data).
+    pub fn device_unlock_info(&self, provider: &dyn BiometricProvider) -> DeviceUnlockInfo {
+        let slots = match self.read_parsed() {
+            Ok(parsed) => {
+                parsed.slots.device_slots.iter().filter(|d| d.kind == provider.kind()).map(device_slot_dto).collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        let password_required_reason = lock(&self.guard)
+            .device_unlock_allowed(self.boot_epoch())
+            .err()
+            .map(|r| crate::error::device_denied_message(r).to_owned());
+        DeviceUnlockInfo { slots, password_required_reason }
+    }
+
+    /// Sets up unlock with `provider` (Windows Hello, security key …). Needs
+    /// the unlocked vault *and* the current master password; the provider
+    /// shows its own face / fingerprint / PIN prompt.
+    pub fn add_device_unlock(
+        &self,
+        provider: &dyn BiometricProvider,
+        label: &str,
+        current_password: &str,
+    ) -> Result<DeviceSlotDto> {
+        if !matches!(provider.availability(), BiometricAvailability::Available { .. }) {
+            return Err(CoreError::BiometricUnavailable);
+        }
+        if !self.is_unlocked() {
+            return Err(CoreError::Locked);
+        }
+        let label = label.trim();
+        self.verify_current_password(current_password)?;
+        if self.with_session(|s| Ok(s.slots.device_slots.len()))? >= MAX_DEVICE_SLOTS {
+            return Err(CoreError::LimitReached);
+        }
+        // The provider prompt can take a while: run it without holding locks.
+        let device_key = SecretKey::generate()?;
+        let handle = provider.protect_key(device_key.expose()).map_err(|e| match e {
+            BiometricError::Unavailable => CoreError::BiometricUnavailable,
+            BiometricError::Rejected => CoreError::BiometricRejected,
+        })?;
+        self.with_session(|s| {
+            let slot =
+                DeviceSlot::create(&s.vault_id, &s.dek, &device_key, provider.kind(), label, handle, now_unix())?;
+            let dto = device_slot_dto(&slot);
+            let mut slots = s.slots.clone();
+            if slots.device_slots.len() >= MAX_DEVICE_SLOTS {
+                return Err(CoreError::LimitReached);
+            }
+            slots.device_slots.push(slot);
+            self.commit_slots(s, slots, EventKind::DeviceUnlockAdded, label)?;
+            Ok(dto)
+        })
+    }
+
+    /// Removes a device unlock slot (the master password keeps working).
+    pub fn remove_device_unlock(&self, slot_id: &str) -> Result<()> {
+        self.with_session(|s| {
+            let mut slots = s.slots.clone();
+            let index = slots.device_slots.iter().position(|d| d.id_hex() == slot_id).ok_or(CoreError::NotFound)?;
+            let removed = slots.device_slots.remove(index);
+            self.commit_slots(s, slots, EventKind::DeviceUnlockRemoved, &removed.label)
+        })
+    }
+
+    /// Unlocks with a device slot. Refused – the master password is required –
+    /// after a restart, 72 hours after the last password unlock, after three
+    /// failed device attempts, and while password throttling is active.
+    pub fn unlock_with_device(&self, provider: &dyn BiometricProvider, slot_id: &str) -> Result<UnlockResult> {
+        let _serial = lock(&self.serial);
+        if self.is_unlocked() {
+            return Ok(UnlockResult { failed_attempts_since_last_unlock: 0, rollback_detected: false });
+        }
+        self.check_throttle()?;
+        lock(&self.guard).device_unlock_allowed(self.boot_epoch()).map_err(CoreError::DeviceUnlockDenied)?;
+        let parsed = self.read_parsed()?;
+        let slot = parsed
+            .slots
+            .device_slots
+            .iter()
+            .find(|d| d.id_hex() == slot_id && d.kind == provider.kind())
+            .ok_or(CoreError::NotFound)?;
+        let label = slot.label.clone();
+        let released = match provider.unprotect_key(&slot.handle) {
+            Ok(k) => k,
+            Err(BiometricError::Unavailable) => return Err(CoreError::BiometricUnavailable),
+            Err(BiometricError::Rejected) => {
+                lock(&self.guard).record_device_failure();
+                return Err(CoreError::BiometricRejected);
+            }
+        };
+        let dek = SecretKey::from_slice(&released)
+            .map_err(VaultError::from)
+            .and_then(|device_key| parsed.unlock_with_device(slot_id, &device_key));
+        let dek = match dek {
+            Ok(k) => k,
+            Err(VaultError::WrongKey | VaultError::Crypto(_)) => {
+                lock(&self.guard).record_device_failure();
+                return Err(CoreError::BiometricRejected);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let result = self.finish_unlock_labelled(&parsed, dek, &label)?;
+        Ok(result)
+    }
+
+    /// Swaps in new key slots and persists them with an audit event; restores
+    /// the old slots if the write fails.
+    fn commit_slots(&self, s: &mut Session, slots: VaultKeySlots, kind: EventKind, detail: &str) -> Result<()> {
+        let old = std::mem::replace(&mut s.slots, slots);
+        let mut new_data = s.data.clone();
+        new_data.record(kind, detail);
+        if let Err(e) = self.commit(s, new_data) {
+            s.slots = old;
+            return Err(e);
         }
         Ok(())
     }
@@ -554,35 +762,73 @@ impl VaultService {
         })
     }
 
-    /// Reveals one field on explicit user request.
+    /// Reveals one field on explicit user request. Revealing a password or
+    /// secure note is recorded in the activity log (never the value).
     pub fn reveal(&self, id: &str, field: SecretField) -> Result<RevealedSecret> {
         validate::id(id)?;
         self.with_session(|s| {
-            let c = s.data.find(id).ok_or(CoreError::NotFound)?;
-            Ok(match field {
-                SecretField::Username => {
-                    RevealedSecret { value: SecretString::from(c.username.as_str()), expires_in_secs: None }
-                }
-                SecretField::Password => RevealedSecret { value: c.password.clone(), expires_in_secs: None },
-                SecretField::Notes => RevealedSecret { value: c.notes.clone(), expires_in_secs: None },
-                SecretField::Totp => {
-                    let (code, remaining) = current_totp(c)?;
-                    RevealedSecret { value: code, expires_in_secs: Some(remaining) }
-                }
-            })
+            let r = Self::read_field(s, id, field)?;
+            if matches!(field, SecretField::Password | SecretField::Notes) {
+                self.log_access(s, EventKind::SecretRevealed, id, field_name(field), None);
+            }
+            Ok(r)
         })
     }
 
-    /// Returns the value to put on the clipboard (the caller performs the copy).
+    fn read_field(s: &Session, id: &str, field: SecretField) -> Result<RevealedSecret> {
+        let c = s.data.find(id).ok_or(CoreError::NotFound)?;
+        Ok(match field {
+            SecretField::Username => {
+                RevealedSecret { value: SecretString::from(c.username.as_str()), expires_in_secs: None }
+            }
+            SecretField::Password => RevealedSecret { value: c.password.clone(), expires_in_secs: None },
+            SecretField::Notes => RevealedSecret { value: c.notes.clone(), expires_in_secs: None },
+            SecretField::Totp => {
+                let (code, remaining) = current_totp(c)?;
+                RevealedSecret { value: code, expires_in_secs: Some(remaining) }
+            }
+        })
+    }
+
+    /// Returns the value to put on the clipboard (the caller performs the
+    /// copy) and records the copy in the activity log.
     pub fn secret_for_copy(&self, id: &str, field: SecretField) -> Result<SecretString> {
         if field == SecretField::Notes {
             return Err(CoreError::Invalid("field"));
         }
-        let r = self.reveal(id, field)?;
-        if r.value.is_empty() {
-            return Err(CoreError::NotFound);
+        validate::id(id)?;
+        self.with_session(|s| {
+            let r = Self::read_field(s, id, field)?;
+            if r.value.is_empty() {
+                return Err(CoreError::NotFound);
+            }
+            self.log_access(s, EventKind::SecretCopied, id, field_name(field), None);
+            Ok(r.value)
+        })
+    }
+
+    /// Appends a non-secret access event ("GitHub · password") to the audit
+    /// log. Repeats of the same event within [`ACCESS_LOG_INTERVAL`] are
+    /// merged. Best effort: a failed write never blocks access to the user's
+    /// own data.
+    fn log_access(&self, s: &mut Session, kind: EventKind, id: &str, field: &'static str, via: Option<&str>) {
+        let key = (kind, id.to_owned(), field);
+        let now = Instant::now();
+        if s.access_logged.get(&key).is_some_and(|t| now.duration_since(*t) < ACCESS_LOG_INTERVAL) {
+            return;
         }
-        Ok(r.value)
+        let Some(title) = s.data.find(id).map(|c| c.title.clone()) else {
+            return;
+        };
+        let detail = match via {
+            Some(origin) => format!("{title} · {field} · browser extension ({origin})"),
+            None => format!("{title} · {field}"),
+        };
+        let mut new_data = s.data.clone();
+        new_data.record(kind, detail);
+        if self.commit(s, new_data).is_ok() {
+            s.access_logged.insert(key, now);
+        }
     }
 
     /// Adds a credential; returns its id.
@@ -764,10 +1010,8 @@ impl VaultService {
         let generation = parsed.generation.saturating_add(1);
         let bytes = format::encode(&parsed.vault_id, generation, &parsed.slots, &dek, &data)?;
         self.store.write_vault(&bytes)?;
-        {
-            let mut g = lock(&self.guard);
-            g.reset_for_new_vault(&parsed.vault_id_hex(), generation);
-        }
+        self.reset_generation(&parsed.vault_id_hex(), generation);
+        lock(&self.guard).note_password_unlock(self.boot_epoch());
         let mut session = Session::new(parsed.vault_id, generation, parsed.slots.clone(), dek, data);
         let mut new_data = session.data.clone();
         new_data.record(EventKind::BackupImported, "vault restored from an encrypted backup");
@@ -781,13 +1025,17 @@ impl VaultService {
         if !self.is_unlocked() {
             return Err(CoreError::Locked);
         }
+        // Same brute-force throttle as every other password check (BUG-022):
+        // otherwise this would be an unthrottled password-guessing oracle.
+        self.check_throttle()?;
         Self::check_secret_len(password)?;
         let parsed = read_backup(src)?;
         let pw = normalize_secret_input(password);
-        let dek = parsed.unlock_with_password(pw.as_bytes()).map_err(|e| match e {
-            VaultError::WrongKey => CoreError::WrongPassword { retry_after: Duration::ZERO },
-            other => other.into(),
-        })?;
+        let dek = match parsed.unlock_with_password(pw.as_bytes()) {
+            Ok(k) => k,
+            Err(VaultError::WrongKey) => return Err(self.record_failure()),
+            Err(e) => return Err(e.into()),
+        };
         let other = parsed.decrypt(&dek)?;
         self.mutate(|d| {
             let mut existing_ids: HashSet<String> = d.credentials.iter().map(|c| c.id.clone()).collect();
@@ -958,14 +1206,15 @@ impl VaultService {
             if !origin.matches_credential(&c.url) {
                 return Err(CoreError::NotFound);
             }
-            let value = match field {
-                CopyField::Username => SecretString::from(c.username.as_str()),
-                CopyField::Password => c.password.clone(),
-                CopyField::Totp => current_totp(c)?.0,
+            let (value, name) = match field {
+                CopyField::Username => (SecretString::from(c.username.as_str()), "username"),
+                CopyField::Password => (c.password.clone(), "password"),
+                CopyField::Totp => (current_totp(c)?.0, "2FA code"),
             };
             if value.is_empty() {
                 return Err(CoreError::NotFound);
             }
+            self.log_access(s, EventKind::SecretCopied, id, name, Some(&origin.serialize()));
             Ok(value)
         })
     }

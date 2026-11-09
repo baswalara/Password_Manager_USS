@@ -8,4 +8,8 @@ ignore = [
   # glib 0.18.5: unsound Iterator impls for glib::VariantStrIter. Aegis Vault never
   # uses glib directly (only via Tauri's GTK stack) and never touches VariantStrIter.
   "RUSTSEC-2024-0429",
+  # serde_cbor 0.11 is unmaintained (no known vulnerability). Only reachable in
+  # builds with the experimental, off-by-default `fido2` feature, where Mozilla's
+  # authenticator crate uses it to decode CTAP2 replies from a USB security key.
+  "RUSTSEC-2021-0127",
 ]

@@ -145,8 +145,25 @@ switch ($Mode) {
         $installer = Get-ChildItem (Join-Path $Pm 'target\release\bundle\nsis') -Filter '*.exe' | Select-Object -First 1
         Ok "Installer: $($installer.FullName)"
         Write-Host '    Run it to install Aegis Vault (asks for administrator rights: it installs to Program Files).'
+        Write-Host '    Then point the browser extension at the installed app: password-manager\scripts\install-native-host.ps1'
     }
     'run' {
+        Step 'Browser extension bridge (Chrome, Edge, Brave)'
+        # The desktop app only talks to the native host next to the running app,
+        # so the browsers are pointed at this development build.
+        $regOk = $false
+        try {
+            & (Join-Path $PSScriptRoot 'install-native-host.ps1') -App (Join-Path $Pm 'target\debug\aegis-vault.exe') -Quiet
+            $regOk = ($LASTEXITCODE -eq 0)
+        } catch {
+            Write-Host "    (browser bridge not registered: $($_.Exception.Message) - the app works without it)"
+        }
+        if ($regOk) {
+            Ok 'native host registered for the development build'
+            Write-Host '    One-time step: open chrome://extensions (or edge://extensions), turn on Developer mode,'
+            Write-Host "    click 'Load unpacked' and choose: $Extension\dist"
+            Write-Host '    Then in Aegis Vault: Settings -> Allow the browser extension.'
+        }
         Step 'Starting Aegis Vault (development build - the first build takes several minutes)'
         if ($Demo) {
             $env:AEGIS_VAULT_DATA_DIR = Join-Path ([IO.Path]::GetTempPath()) ("aegis-demo-" + [guid]::NewGuid().ToString('N').Substring(0, 8))

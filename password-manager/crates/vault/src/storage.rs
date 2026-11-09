@@ -239,9 +239,15 @@ fn restrict_dir_permissions(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn restrict_dir_permissions(dir: &Path) -> io::Result<()> {
+    // Protected owner + SYSTEM ACL, inherited by the vault files; does not rely
+    // on whatever ACL the profile folder happens to have.
+    aegis_winsys::restrict_to_owner(dir)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn restrict_dir_permissions(_dir: &Path) -> io::Result<()> {
-    // On Windows the per-user AppData ACLs already restrict access to the owner.
     Ok(())
 }
 

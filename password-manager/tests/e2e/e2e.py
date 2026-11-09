@@ -295,12 +295,28 @@ def t_acl(s, ctx):
     assert all(r.startswith("DENIED") for r in out), f"a non-granted plugin command was allowed: {out}"
 
 
-@step("Content-Security-Policy blocks injected inline script")
+@step("Content-Security-Policy blocks injected inline script and raw HTML sinks (Trusted Types)")
 def t_csp(s, ctx):
-    s.js("const sc = document.createElement('script'); sc.textContent = 'window.__inline = 1'; document.head.appendChild(sc);")
+    # Either Trusted Types rejects the assignment or CSP refuses to run it.
+    s.js("try { const sc = document.createElement('script'); sc.textContent = 'window.__inline = 1'; document.head.appendChild(sc); } catch (e) {}")
     time.sleep(0.3)
     assert s.js("return window.__inline === undefined;"), "inline script executed: CSP not enforced"
-    s.js("const sc = document.createElement('script'); sc.src = 'https://example.com/x.js'; document.head.appendChild(sc);")
+    # Trusted Types: raw strings can no longer reach HTML/script sinks at all.
+    sink = s.js("try { const d = document.createElement('div'); d.innerHTML = '<img src=x>'; return 'allowed'; } catch (e) { return 'blocked'; }")
+    assert sink == "blocked", "innerHTML accepted a raw string: Trusted Types not enforced"
+    s.js("try { const sc = document.createElement('script'); sc.src = 'https://example.com/x.js'; document.head.appendChild(sc); } catch (e) {}")
+
+
+@step("IPC isolation: oversized, unknown and unencrypted calls never reach the core")
+def t_isolation(s, ctx):
+    a = "const done=arguments[arguments.length-1]; const t=setTimeout(()=>done('TIMEOUT'),5000);"
+    call = a + "window.__TAURI_INTERNALS__.invoke(arguments[0], JSON.parse(arguments[1])).then(r=>{clearTimeout(t);done('OK')}).catch(e=>{clearTimeout(t);done('ERR '+String(e))})"
+    big = s.js_async(call, "check_strength", json.dumps({"password": "a" * 300000, "context": []}))
+    assert "aegis_isolation_rejected" in big, f"oversized argument passed the isolation hook: {big}"
+    unknown = s.js_async(call, "plugin:fs|read_text_file", json.dumps({"path": "/etc/passwd"}))
+    assert "aegis_isolation_rejected" in unknown, f"unknown command passed the isolation hook: {unknown}"
+    raw = s.js_async(a + "fetch('ipc://localhost/app_status',{method:'POST',body:'{}',headers:{'Content-Type':'application/json','Tauri-Callback':'1','Tauri-Error':'2'}}).then(r=>r.text().then(b=>{clearTimeout(t);done(r.status+' '+b)})).catch(e=>{clearTimeout(t);done('blocked '+e)})")
+    assert not raw.startswith("200"), f"unencrypted IPC bypassing the isolation iframe was accepted: {raw}"
 
 
 @step("manual lock wipes the vault UI")
@@ -367,7 +383,7 @@ def t_data_dir(s, ctx):
 def main():
     session = Session()
     ctx = {}
-    steps = [t_welcome, t_weak, t_create, t_focus_kept, t_add, t_reveal_copy, t_xss, t_reused, t_generator, t_settings, t_acl, t_csp, t_lock, t_throttle, t_unlock, t_recover, t_data_dir]
+    steps = [t_welcome, t_weak, t_create, t_focus_kept, t_add, t_reveal_copy, t_xss, t_reused, t_generator, t_settings, t_acl, t_csp, t_isolation, t_lock, t_throttle, t_unlock, t_recover, t_data_dir]
     try:
         for st in steps:
             st(session, ctx)

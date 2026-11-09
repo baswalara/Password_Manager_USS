@@ -202,7 +202,7 @@ impl Default for Settings {
 }
 
 /// Kind of security event recorded in the audit trail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     /// Vault created.
@@ -229,6 +229,17 @@ pub enum EventKind {
     ExtensionAccessApproved,
     /// The vault file on disk is older than the last one this device saved.
     RollbackDetected,
+    /// A secret (password, username, 2FA code) was copied to the clipboard.
+    /// `detail` names the login and field, never the value.
+    SecretCopied,
+    /// A password or secure note was revealed on screen.
+    SecretRevealed,
+    /// A biometric / security-key unlock was set up (`detail`: label).
+    DeviceUnlockAdded,
+    /// A biometric / security-key unlock was removed (`detail`: label).
+    DeviceUnlockRemoved,
+    /// Unlocked with a biometric / security key (`detail`: label).
+    UnlockedWithDevice,
 }
 
 /// One audit event. `detail` must never contain secrets.

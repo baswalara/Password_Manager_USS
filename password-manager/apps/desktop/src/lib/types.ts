@@ -40,6 +40,24 @@ export interface ErrorDto {
   strength?: StrengthDto;
 }
 
+export interface DeviceSlotDto {
+  id: string;
+  kind: string;
+  label: string;
+  createdAt: number;
+}
+
+export interface DevicePinRequest {
+  requestId: string;
+  retry: boolean;
+  attemptsLeft: number | null;
+}
+
+export interface DeviceUnlockInfo {
+  slots: DeviceSlotDto[];
+  passwordRequiredReason: string | null;
+}
+
 export interface AppStatus {
   state: VaultState;
   retryAfterMs: number;
@@ -208,6 +226,7 @@ export interface BridgeInfo {
   hostName: string;
   hostInstalled: boolean;
   processHardened: boolean;
+  keysMemoryLocked: boolean;
 }
 
 export type LockReason = 'manual' | 'idle' | 'suspend' | 'screen_locked' | 'minimized' | 'browser' | 'exit';

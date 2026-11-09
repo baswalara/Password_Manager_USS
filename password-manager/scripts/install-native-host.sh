@@ -15,6 +15,7 @@
 #   scripts/install-native-host.sh               # auto-detect the app build
 #   scripts/install-native-host.sh --app PATH    # app binary to pair with
 #   scripts/install-native-host.sh --uninstall   # remove the registrations
+#   scripts/install-native-host.sh --quiet       # no "next steps" text (used by start.sh)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,10 +29,12 @@ BROWSER_DIRS=(
 
 APP=""
 UNINSTALL=0
+QUIET=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --app) APP="$2"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
+    --quiet) QUIET=1; shift ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -49,9 +52,15 @@ if [ -z "$APP" ]; then
     if [ -x "$candidate" ]; then APP="$candidate"; break; fi
   done
 fi
-if [ -z "$APP" ] || [ ! -x "$APP" ]; then
+if [ -z "$APP" ]; then
   echo "Could not find the Aegis Vault app binary. Build or install the app first, or pass --app PATH." >&2
   exit 1
+fi
+if [ ! -x "$APP" ]; then
+  # An explicit --app may point at a build that does not exist yet (start.sh
+  # registers the bridge before the first development build).
+  mkdir -p "$(dirname "$APP")" 2>/dev/null || true
+  [ -d "$(dirname "$APP")" ] || { echo "Directory of $APP does not exist." >&2; exit 1; }
 fi
 APP_DIR="$(cd "$(dirname "$APP")" && pwd)"
 HOST_BIN="$APP_DIR/aegis-native-host"
@@ -62,7 +71,7 @@ if [ ! -x "$HOST_BIN" ]; then
     exit 1
   fi
   echo "Building the native host…"
-  (cd "$ROOT" && cargo build --release -p aegis-native-host)
+  (cd "$ROOT" && cargo build -q --release -p aegis-native-host)
   install -m 0755 "$ROOT/target/release/aegis-native-host" "$HOST_BIN"
 fi
 
@@ -95,6 +104,7 @@ echo "Native host: $HOST_BIN"
 echo "Paired with app: $APP"
 echo "Allowed extension: $EXTENSION_ID"
 echo
+[ "$QUIET" -eq 1 ] && exit 0
 echo "Next: open chrome://extensions, enable Developer mode, click 'Load unpacked' and pick"
 echo "      $ROOT/apps/extension/dist   (build it first with: npm --prefix apps/extension run build)"
 echo "Then enable 'Allow the browser extension' in Aegis Vault → Settings."

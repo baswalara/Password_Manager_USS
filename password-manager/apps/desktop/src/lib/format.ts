@@ -93,6 +93,11 @@ const EVENT_LABELS: Record<string, string> = {
   settings_changed: 'Settings changed',
   extension_access_approved: 'Browser access approved',
   rollback_detected: 'Older vault file detected',
+  secret_copied: 'Copied',
+  secret_revealed: 'Revealed on screen',
+  device_unlock_added: 'Biometric unlock set up',
+  device_unlock_removed: 'Biometric unlock removed',
+  unlocked_with_device: 'Unlocked with biometrics',
 };
 
 export function eventLabel(kind: string): string {

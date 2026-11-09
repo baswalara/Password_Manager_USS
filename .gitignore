@@ -27,3 +27,8 @@ password-manager/tests/fuzz/artifacts/
 
 # Python bytecode
 __pycache__/
+
+# Release folders (built by scripts/make-release.sh)
+password-manager/release/
+# Per-crate SBOM leftovers of cargo-cyclonedx (the release keeps its own copies)
+password-manager/**/sbom-aegis-*.json

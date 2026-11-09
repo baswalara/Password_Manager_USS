@@ -17,5 +17,8 @@ url.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+aegis-winsys.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

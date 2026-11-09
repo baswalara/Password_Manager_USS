@@ -63,6 +63,10 @@ pub struct AppState {
     /// Path of the last imported CSV, so the user can delete the plaintext file.
     pub imported_csv: Mutex<Option<PathBuf>>,
     pub pending_backup: Mutex<Option<PathBuf>>,
+    /// Biometric / security-key provider of this computer.
+    pub biometric: Arc<dyn aegis_biometric::BiometricProvider>,
+    /// Pending security-key PIN prompt.
+    pub pin_prompts: Arc<crate::pin_prompt::PinPrompts>,
     _instance_lock: InstanceLock,
 }
 
@@ -72,7 +76,12 @@ struct LockedEvent<'a> {
 }
 
 impl AppState {
-    pub fn new(service: Arc<VaultService>, instance_lock: InstanceLock) -> Self {
+    pub fn new(
+        service: Arc<VaultService>,
+        instance_lock: InstanceLock,
+        biometric: Arc<dyn aegis_biometric::BiometricProvider>,
+        pin_prompts: Arc<crate::pin_prompt::PinPrompts>,
+    ) -> Self {
         Self {
             service,
             clipboard: SystemClipboard::new().ok().map(ClipboardManager::new),
@@ -83,6 +92,8 @@ impl AppState {
             pending_csv: Mutex::new(None),
             imported_csv: Mutex::new(None),
             pending_backup: Mutex::new(None),
+            biometric,
+            pin_prompts,
             _instance_lock: instance_lock,
         }
     }

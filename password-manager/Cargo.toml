@@ -59,10 +59,10 @@ csv = "1.4"
 
 # Features
 zxcvbn = "3.1"
-eff-wordlist = "1.0"
 arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 thiserror = "2"
 libc = "0.2"
+region = "3.0"
 
 # Testing
 proptest = "1.11"
@@ -82,6 +82,8 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
+# Integer overflow aborts instead of wrapping silently, also in release builds.
+overflow-checks = true
 codegen-units = 1
 lto = true
 opt-level = 3

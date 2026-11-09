@@ -16,9 +16,11 @@
 #   .\scripts\install-native-host.ps1                 # auto-detect the app
 #   .\scripts\install-native-host.ps1 -App PATH       # app executable to pair with
 #   .\scripts\install-native-host.ps1 -Uninstall      # remove the registrations
+#   .\scripts\install-native-host.ps1 -Quiet          # no "next steps" text (used by start.bat)
 param(
     [string]$App = '',
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Quiet
 )
 $ErrorActionPreference = 'Stop'
 
@@ -53,12 +55,16 @@ if (-not $App) {
     )
     $App = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
-if (-not $App -or -not (Test-Path $App)) {
+if (-not $App) {
     Write-Host 'Could not find aegis-vault.exe. Install or build the app first (start.bat), or pass -App PATH.' -ForegroundColor Red
     exit 1
 }
-$App = (Resolve-Path $App).Path
+# An explicit -App may point at a build that does not exist yet (start.bat
+# registers the bridge before the first development build).
 $AppDir = Split-Path -Parent $App
+New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+$AppDir = (Resolve-Path $AppDir).Path
+$App = Join-Path $AppDir (Split-Path -Leaf $App)
 $HostBin = Join-Path $AppDir 'aegis-native-host.exe'
 
 if (-not (Test-Path $HostBin)) {
@@ -85,6 +91,7 @@ foreach ($k in $RegistryKeys) {
     Write-Host "registered: $k"
 }
 
+if ($Quiet) { exit 0 }
 Write-Host ''
 Write-Host "Native host:       $HostBin"
 Write-Host "Paired with app:   $App"

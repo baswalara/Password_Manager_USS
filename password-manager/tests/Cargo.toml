@@ -19,6 +19,7 @@ name = "integration"
 path = "integration/main.rs"
 
 [dependencies]
+aegis-biometric.workspace = true
 aegis-crypto.workspace = true
 aegis-vault.workspace = true
 aegis-auth.workspace = true

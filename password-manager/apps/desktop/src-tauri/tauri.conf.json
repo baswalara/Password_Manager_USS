@@ -23,11 +23,12 @@
         "object-src": "'none'",
         "base-uri": "'none'",
         "form-action": "'none'",
-        "frame-src": "'none'",
         "frame-ancestors": "'none'",
         "worker-src": "'none'",
         "media-src": "'none'",
-        "manifest-src": "'none'"
+        "manifest-src": "'none'",
+        "require-trusted-types-for": "'script'",
+        "trusted-types": "'none'"
       },
       "devCsp": {
         "default-src": "'self'",
@@ -39,13 +40,20 @@
         "object-src": "'none'",
         "base-uri": "'none'",
         "form-action": "'none'",
-        "frame-src": "'none'",
-        "frame-ancestors": "'none'"
+        "frame-ancestors": "'none'",
+        "require-trusted-types-for": "'script'",
+        "trusted-types": "'none'"
       },
       "freezePrototype": true,
       "capabilities": [
         "main-capability"
-      ]
+      ],
+      "pattern": {
+        "use": "isolation",
+        "options": {
+          "dir": "../isolation"
+        }
+      }
     }
   },
   "bundle": {

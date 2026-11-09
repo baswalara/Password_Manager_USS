@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-respond-device-pin"
+description = "Enables the respond_device_pin command without any pre-configured scope."
+commands.allow = ["respond_device_pin"]
+
+[[permission]]
+identifier = "deny-respond-device-pin"
+description = "Denies the respond_device_pin command without any pre-configured scope."
+commands.deny = ["respond_device_pin"]

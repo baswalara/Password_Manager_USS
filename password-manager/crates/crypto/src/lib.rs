@@ -8,12 +8,14 @@
 //! * [`aead`]  – XChaCha20-Poly1305 authenticated encryption and key wrapping.
 //! * [`random`] – OS CSPRNG access (never `Math.random`, never time-based seeds).
 //! * [`SecretKey`] / [`SecretString`] – secret containers that are zeroized on
-//!   drop and can never be printed through `Debug`.
+//!   drop and can never be printed through `Debug`; keys live in memory that
+//!   is locked into RAM ([`memory_locking_active`]).
 //!
 //! No custom cryptography is implemented here: every primitive comes from the
 //! audited RustCrypto implementations.
 
-#![forbid(unsafe_code)]
+// `unsafe` is denied everywhere except the audited `locked` module.
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod aead;
@@ -21,11 +23,13 @@ pub mod encoding;
 mod error;
 pub mod kdf;
 mod keys;
+mod locked;
 pub mod random;
 mod secret;
 
 pub use error::CryptoError;
 pub use keys::{SecretKey, KEY_LEN};
+pub use locked::memory_locking_active;
 pub use secret::SecretString;
 
 /// Re-export so dependants can name zeroizing buffers without a direct dependency.

@@ -185,6 +185,25 @@ install_project() {
 }
 
 # ---------------------------------------------------------------------------
+# 5. Browser extension bridge (Linux; Chrome, Chromium, Brave)
+# ---------------------------------------------------------------------------
+register_bridge() {
+  local app="$1"
+  [ "$PLATFORM" = "linux" ] || return 0
+  bold "Browser extension bridge"
+  # The desktop app only talks to the native host that sits next to the app
+  # binary that is running, so the browser is pointed at *this* build.
+  if "$PM/scripts/install-native-host.sh" --app "$app" --quiet; then
+    ok "native host registered for $app"
+    echo "    One-time step in Chrome/Brave: open chrome://extensions, turn on Developer mode,"
+    echo "    click 'Load unpacked' and choose: $EXTENSION/dist"
+    echo "    Then in Aegis Vault: Settings → Allow the browser extension."
+  else
+    echo "    (skipped – no Chrome, Chromium or Brave profile found; the app works without it)"
+  fi
+}
+
+# ---------------------------------------------------------------------------
 if [ "$PLATFORM" = "linux" ]; then install_linux_libs; else install_macos_tools; fi
 install_rust
 install_node
@@ -202,6 +221,7 @@ case "$MODE" in
       echo
       ok "Package: $(ls "$PM"/target/release/bundle/deb/*.deb)"
       echo "    Install it with:  sudo apt install \"$(ls "$PM"/target/release/bundle/deb/*.deb)\""
+      echo "    Then point the browser extension at the installed app:  password-manager/scripts/install-native-host.sh"
     else
       (cd "$DESKTOP" && npm run app:build -- --bundles app,dmg)
       echo
@@ -210,6 +230,7 @@ case "$MODE" in
     fi
     ;;
   run)
+    register_bridge "$PM/target/debug/aegis-vault"
     bold "Starting Aegis Vault (development build – the first build takes a few minutes)"
     if [ "$DEMO" -eq 1 ]; then
       AEGIS_VAULT_DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aegis-demo-XXXXXX")"

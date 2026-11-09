@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { DownloadIcon, FingerprintIcon, GlobeIcon, KeyIcon, LockIcon, ShieldIcon, UploadIcon } from '../components/icons';
 import { StrengthMeter } from '../components/StrengthMeter';
-import { Banner, Modal, PasswordField, SelectField, Spinner, Toggle, useToast } from '../components/ui';
+import { Banner, Modal, PasswordField, SelectField, Spinner, TextField, Toggle, useToast } from '../components/ui';
 import { api, errorMessage } from '../lib/api';
-import type { AppStatus, BridgeInfo, SettingsDto } from '../lib/types';
+import type { AppStatus, BridgeInfo, DeviceSlotDto, SettingsDto } from '../lib/types';
 import { ImportCsvDialog } from './ImportCsvDialog';
 
 function Card({ icon, title, description, children }: { icon: ReactNode; title: string; description?: string; children: ReactNode }) {
@@ -125,7 +125,7 @@ export function SettingsView({ settings, onSettings, onRecoveryKey }: { settings
                 </p>
                 {!bridge.hostInstalled ? (
                   <p>
-                    To set up: run <code className="selectable rounded bg-neutral-800 px-1.5 py-0.5 text-neutral-200">./scripts/install-native-host.sh</code> from the project folder, then load <code className="rounded bg-neutral-800 px-1.5 py-0.5 text-neutral-200">apps/extension/dist</code> as an unpacked extension.
+                    To set up: run <code className="selectable rounded-sm bg-neutral-800 px-1.5 py-0.5 text-neutral-200">./scripts/install-native-host.sh</code> from the project folder, then load <code className="rounded-sm bg-neutral-800 px-1.5 py-0.5 text-neutral-200">apps/extension/dist</code> as an unpacked extension.
                   </p>
                 ) : null}
                 <p>
@@ -138,8 +138,14 @@ export function SettingsView({ settings, onSettings, onRecoveryKey }: { settings
       </Card>
 
       <Card icon={<FingerprintIcon className="h-5 w-5" />} title="Biometric unlock">
-        <p className="text-sm text-neutral-300">{status?.biometric.available ? 'Available.' : 'Not available on this system.'}</p>
-        {status && !status.biometric.available ? <p className="mt-2 text-xs leading-relaxed text-neutral-500">{status.biometric.reason}</p> : null}
+        {status?.biometric.available ? (
+          <DeviceUnlockSection provider={status.biometric.reason} />
+        ) : (
+          <>
+            <p className="text-sm text-neutral-300">Not available on this system.</p>
+            {status ? <p className="mt-2 text-xs leading-relaxed text-neutral-500">{status.biometric.reason}</p> : null}
+          </>
+        )}
       </Card>
 
       <Card icon={<ShieldIcon className="h-5 w-5" />} title="How your vault is protected">
@@ -151,6 +157,10 @@ export function SettingsView({ settings, onSettings, onRecoveryKey }: { settings
           <li>
             • Memory protection against other programs:{' '}
             {bridge?.processHardened ? <span className="text-emerald-300">active</span> : <span className="text-neutral-300">not available on this platform</span>}
+          </li>
+          <li>
+            • Vault keys locked in RAM (never written to swap):{' '}
+            {bridge?.keysMemoryLocked ? <span className="text-emerald-300">active</span> : <span className="text-neutral-300">not available (system limit)</span>}
           </li>
         </ul>
       </Card>
@@ -308,6 +318,119 @@ function MergeBackupDialog({ onClose }: { onClose: () => void }) {
           <UploadIcon /> {fileName ?? 'Choose backup file'}
         </button>
         {fileName ? <PasswordField label="Master password of the backup" value={password} onChange={setPassword} onEnter={() => void merge()} /> : null}
+        {error ? <Banner kind="error">{error}</Banner> : null}
+      </div>
+    </Modal>
+  );
+}
+
+/** Biometric / security-key unlock: list, set up and remove device slots. */
+function DeviceUnlockSection({ provider }: { provider: string }) {
+  const toast = useToast();
+  const [slots, setSlots] = useState<DeviceSlotDto[]>([]);
+  const [adding, setAdding] = useState(false);
+  const reload = useCallback(() => {
+    api
+      .deviceUnlockInfo()
+      .then((i) => setSlots(i.slots))
+      .catch(() => undefined);
+  }, []);
+  useEffect(reload, [reload]);
+
+  async function remove(slot: DeviceSlotDto) {
+    try {
+      await api.removeDeviceUnlock(slot.id);
+      toast(`${slot.label} removed`, 'success');
+      reload();
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    }
+  }
+
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-neutral-300">
+        Unlock with <strong>{provider}</strong> instead of typing your master password. The vault key is released only by the
+        hardware after it has checked your face, fingerprint or PIN.
+      </p>
+      {slots.length > 0 ? (
+        <ul className="divide-y divide-neutral-800 rounded-lg border border-neutral-800">
+          {slots.map((s) => (
+            <li key={s.id} className="flex items-center gap-3 px-3 py-2">
+              <FingerprintIcon className="h-4 w-4 text-accent-300" />
+              <span className="flex-1">{s.label}</span>
+              <button type="button" className="btn-ghost px-2 py-1 text-xs text-red-300" onClick={() => void remove(s)}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {slots.length < 4 ? (
+        <button type="button" className="btn-secondary" onClick={() => setAdding(true)}>
+          <FingerprintIcon /> Set up {provider}
+        </button>
+      ) : null}
+      <p className="text-xs leading-relaxed text-neutral-500">
+        Your master password is still required after every restart, at least every 72 hours, and after 3 failed attempts.
+        Changing the master password or recovery key removes biometric unlock.
+      </p>
+      {adding ? (
+        <AddDeviceDialog
+          provider={provider}
+          onClose={() => setAdding(false)}
+          onDone={(slot) => {
+            setAdding(false);
+            toast(`${slot.label} set up`, 'success');
+            reload();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function AddDeviceDialog({ provider, onClose, onDone }: { provider: string; onClose: () => void; onDone: (s: DeviceSlotDto) => void }) {
+  const [label, setLabel] = useState(provider);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    if (busy || !password || !label.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const slot = await api.addDeviceUnlock(label.trim(), password);
+      setPassword('');
+      onDone(slot);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`Set up ${provider}`}
+      onClose={onClose}
+      dismissable={!busy}
+      footer={
+        <>
+          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy || !password || !label.trim()}>
+            {busy ? <Spinner /> : null} Set up
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <TextField label="Name" value={label} onChange={setLabel} maxLength={64} />
+        <PasswordField label="Current master password" value={password} onChange={setPassword} autoFocus onEnter={() => void submit()} />
+        <Banner kind="info">After you continue, {provider} asks you to confirm with your face, fingerprint or PIN.</Banner>
         {error ? <Banner kind="error">{error}</Banner> : null}
       </div>
     </Modal>

@@ -13,6 +13,9 @@ import type {
   CredentialDetail,
   CredentialInput,
   CredentialSummary,
+  DevicePinRequest,
+  DeviceSlotDto,
+  DeviceUnlockInfo,
   ErrorCode,
   ErrorDto,
   EventDto,
@@ -116,6 +119,12 @@ export const api = {
   deleteImportedCsv: () => call<null>('delete_imported_csv'),
 
   bridgeInfo: () => call<BridgeInfo>('bridge_info'),
+  deviceUnlockInfo: () => call<DeviceUnlockInfo>('device_unlock_info'),
+  addDeviceUnlock: (label: string, currentPassword: string) =>
+    call<DeviceSlotDto>('add_device_unlock', { label, currentPassword }),
+  removeDeviceUnlock: (id: string) => call<null>('remove_device_unlock', { id }),
+  unlockWithDevice: (id: string) => call<UnlockResult>('unlock_with_device', { id }),
+  respondDevicePin: (requestId: string, pin: string | null) => call<boolean>('respond_device_pin', { requestId, pin }),
   pendingBridgeRequests: () => call<BridgeApprovalRequest[]>('pending_bridge_requests'),
   respondBridgeRequest: (requestId: string, allow: boolean) =>
     call<null>('respond_bridge_request', { requestId, allow }),
@@ -129,6 +138,8 @@ export const events = {
     listen<BridgeApprovalRequest>('bridge-request', (e) => cb(e.payload)),
   onBridgeRequestClosed: (cb: (id: string) => void): Promise<UnlistenFn> =>
     listen<string>('bridge-request-closed', (e) => cb(e.payload)),
+  onDevicePinRequest: (cb: (r: DevicePinRequest) => void): Promise<UnlistenFn> =>
+    listen<DevicePinRequest>('device-pin-request', (e) => cb(e.payload)),
 };
 
 export function errorMessage(e: unknown): string {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remove-device-unlock"
+description = "Enables the remove_device_unlock command without any pre-configured scope."
+commands.allow = ["remove_device_unlock"]
+
+[[permission]]
+identifier = "deny-remove-device-unlock"
+description = "Denies the remove_device_unlock command without any pre-configured scope."
+commands.deny = ["remove_device_unlock"]

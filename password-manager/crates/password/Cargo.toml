@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 aegis-crypto.workspace = true
 zxcvbn.workspace = true
-eff-wordlist.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true

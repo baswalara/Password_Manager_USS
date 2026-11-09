@@ -26,10 +26,12 @@ untrusted and only ever ask the core for narrow operations.
 8. [Run the app (development)](#run-the-app-development)
 9. [Build the installable app](#build-the-installable-app)
 10. [Browser extension](#browser-extension-optional)
-11. [Testing & security checks](#testing--security-checks)
-12. [Project structure](#project-structure)
-13. [Documentation](#documentation)
-14. [Troubleshooting](#troubleshooting)
+11. [Biometric / security-key unlock](#biometric--security-key-unlock)
+12. [Verify a download (signed releases)](#verify-a-download-signed-releases)
+13. [Testing & security checks](#testing--security-checks)
+14. [Project structure](#project-structure)
+15. [Documentation](#documentation)
+16. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -84,9 +86,9 @@ The first app build compiles the Rust core and takes a few minutes; later starts
 | Process memory hardening | ✅ non-dumpable | ✅ restricted process ACL, no-heap crash dumps, DLL-injection mitigations | ⚠️ no core dumps, debugger attach denied (release) |
 | Screenshot / screen-recording protection | ❌ (no OS support) | ✅ | ✅ |
 | Browser extension bridge | ✅ Unix socket | ✅ named pipe | ❌ |
-| Biometric unlock | ❌ no hardware key release | ❌ Windows Hello not implemented yet | ❌ |
+| Biometric / security-key unlock | ⚠️ FIDO2 security key, opt-in `fido2` build – **untested with real hardware** | ⚠️ Windows Hello (face / fingerprint / PIN) – **implemented, not yet tested on Windows** | ⚠️ FIDO2 build only, untested |
 | Installer | `.deb` (+ AppImage) | NSIS `.exe` (installs to Program Files) | `.app`, `.dmg` |
-| How it was verified | Full test suite, 34 end-to-end checks, real desktop | Compiles and passes `clippy -D warnings` for `x86_64-pc-windows-msvc` in the security gate; 4 Windows-only tests (named pipe, peer identification, clocks) run with `cargo test` on Windows. **Not yet run on a Windows PC by the team.** | Not built or tested |
+| How it was verified | Full test suite, 49 end-to-end checks (incl. the extension in real Google Chrome and device unlock with a simulated provider), coverage-guided fuzzing, real desktop | Compiles and passes `clippy -D warnings` for `x86_64-pc-windows-msvc` in the security gate; 4 Windows-only tests (named pipe, peer identification, clocks) run with `cargo test` on Windows. **Not yet run on a Windows PC by the team.** | Not built or tested |
 
 Windows tests to run on a Windows PC before submission are listed under [Windows](#windows).
 
@@ -103,7 +105,7 @@ Windows tests to run on a Windows PC before submission are listed under [Windows
 * **Encrypted backup / restore / merge**, browser **CSV import** with plaintext warnings and safe deletion
 * Crash-safe saving, damaged-file recovery, rollback detection
 * Optional **Chrome / Edge / Chromium / Brave extension** that copies logins for the exact site you are on (Linux and Windows)
-* Honest biometric handling: offered only where the OS can release a hardware-protected key (not available on Linux, not yet on Windows — see docs)
+* **Biometric / security-key unlock** only where hardware releases the key: Windows Hello, or a FIDO2 security key (experimental build). The master password is still required after every restart, every 72 h and after 3 failed attempts
 * Runs on **Linux and Windows** (macOS builds, with the gaps listed above)
 
 ## Security at a glance
@@ -113,13 +115,17 @@ Windows tests to run on a Windows PC before submission are listed under [Windows
 | Key derivation | Argon2id, 256 MiB, 3 passes, 4 lanes (≈ 0.8 s per guess); parameters range-checked before use |
 | Encryption | XChaCha20-Poly1305 (AEAD); random 256-bit data key wrapped by password- and recovery-derived keys; HKDF key separation |
 | Integrity | Whole header bound as associated data — flipping *any* byte is detected (tested on every byte) |
-| Keys in memory | Only in the Rust process while unlocked; zeroized on lock. Linux: process non-dumpable (no `ptrace`/`/proc/<pid>/mem` by other programs). Windows: process ACL blocks memory reads, thread injection and handle duplication by other programs; crash dumps exclude the heap |
+| Keys in memory | Only in the Rust process while unlocked; kept in a memory-locked pool (never swapped, excluded from core dumps); zeroized on lock. Linux: process non-dumpable (no `ptrace`/`/proc/<pid>/mem` by other programs). Windows: process ACL blocks memory reads, thread injection and handle duplication by other programs; crash dumps exclude the heap |
 | Brute force | Exponential delay after 3 failures, enforced before the KDF, persisted, fail-closed if the counter is deleted |
-| UI / webview | Strict CSP (no inline scripts), only 39 allow-listed commands, no file/shell/HTTP access, no navigation, secrets only on explicit reveal |
+| UI / webview | Strict CSP (no inline scripts) + Trusted Types, Tauri isolation hook re-checks every call, only 44 allow-listed commands, no file/shell/HTTP access, no navigation, secrets only on explicit reveal |
+| Auto-lock | Inactivity (uses the OS idle time, so a script cannot keep the vault open), sleep, screen lock, minimise |
+| Device unlock | Separate key slot released only by Windows Hello / a FIDO2 key; needs the master password to set up; master password again after restart, 72 h or 3 failures |
+| Rollback | Generation counter checked against two records, one outside the vault folder |
+| Supply chain | `cargo audit`, `cargo deny` (licences, sources), `npm audit`, npm install scripts disabled, fuzzing, SBOMs, signed release checksums |
 | Clipboard | Copied by the core, excluded from clipboard history, auto-cleared only if unchanged, cleared on lock/exit |
 | Storage | Atomic writes (temp + fsync + rename), previous generation kept, single-instance lock; `0700`/`0600` permissions (Linux), owner-only local AppData (Windows) |
 | Browser bridge | No content scripts; pinned extension id; per-user Unix socket (Linux) or owner-only named pipe (Windows) with an executable check on both ends; per-site approval; exact origin matching; secrets never cross the bridge |
-| Assurance | 151 Rust tests (102 unit, 6 integration, 43 adversarial incl. 8 fuzzers) + 4 Windows-only tests, 34 end-to-end checks on the real app, clippy/fmt/audit gates for Linux **and** Windows |
+| Assurance | 182 Rust tests (120 unit, 6 integration, 56 adversarial incl. 8 property fuzzers) + 4 Windows-only tests, 49 end-to-end checks on the real app (18 UI, 17 bridge protocol, 6 device unlock, 8 in real Google Chrome), ≈ 122 M libFuzzer executions without a crash, clippy/fmt/audit/deny gates for Linux **and** Windows |
 
 Details: [security architecture](password-manager/docs/security/security-architecture.md) ·
 [threat model](password-manager/docs/security/threat-model.md) ·
@@ -138,7 +144,9 @@ Ubuntu 22.04+/Debian 12+):
 | Node.js + npm | 24.13 / 11.6 | Node 20.19 or 22.12+ (Vite 8) | UI build, Tauri CLI, extension build |
 | System libraries (WebKitGTK 4.1, GTK 3, …) | WebKitGTK 2.52 | 4.1 API | Tauri desktop window |
 | Google Chrome / Chromium / Brave | Chrome 154 | 116 | *Optional:* browser extension |
-| cargo-audit | 0.22.2 | – | *Optional:* dependency audit in the security gate |
+| cargo-audit, cargo-deny | 0.22.2, 0.20.2 | – | *Optional:* dependency audit and licence/source checks in the security gate |
+| cargo-cyclonedx | – | – | *Optional:* SBOMs in `make-release.sh` |
+| Rust nightly + cargo-fuzz | – | – | *Optional:* coverage-guided fuzzing |
 | tauri-driver + WebKitWebDriver | 2.1 / 2.52 | – | *Optional:* end-to-end tests |
 
 1. System packages:
@@ -173,7 +181,11 @@ Ubuntu 22.04+/Debian 12+):
 5. Optional tools (security gate and end-to-end tests):
 
    ```bash
-   cargo install cargo-audit --locked
+   cargo install cargo-audit cargo-deny cargo-cyclonedx --locked
+   ```
+
+   ```bash
+   rustup toolchain install nightly && cargo +nightly install cargo-fuzz --locked
    ```
 
    ```bash
@@ -318,8 +330,14 @@ a Mac).
 
 Works with Chrome, Chromium and Brave on Linux, and Chrome, Edge, Brave and Chromium on Windows.
 
-1. Build it (the start scripts already do this): `cd password-manager/apps/extension && npm install && npm run build`
-2. Register the native host for your user (no admin rights needed; pairs with the app build you run):
+`./start.sh` / `start.bat` already build the extension **and** register the bridge for the
+development build they start. Only step 3 below (loading the extension once) is manual – Chrome
+does not allow programs to install extensions.
+
+1. Build it: `cd password-manager/apps/extension && npm install && npm run build`
+2. Register the native host for your user (no admin rights needed). The desktop app only talks to
+   the native host that sits **next to the app binary that is running**, so register it for the
+   build you use – after installing the `.deb`/installer, run it again without arguments:
 
    Linux:
 
@@ -336,14 +354,91 @@ Works with Chrome, Chromium and Brave on Linux, and Chrome, Edge, Brave and Chro
 3. Open `chrome://extensions` (or `edge://extensions`) → enable **Developer mode** →
    **Load unpacked** → choose `password-manager/apps/extension/dist`.
 4. In Aegis Vault: **Settings → Allow the browser extension**.
-5. On a login page click the toolbar icon, approve the site in the desktop app once, and copy.
+5. On a login page click the toolbar icon (or press **Alt+Shift+V**), approve the site in the
+   desktop app once, and copy.
+
+**Good to know:** when Aegis Vault asks for approval, the browser usually closes the popup as soon
+as you click into the desktop window. Your approval is still kept (until the vault locks): click
+the toolbar icon again and your logins appear immediately. Logins are offered only on the exact
+site they were saved for – `www.example.com` and `example.com` are different sites.
+
+---
+
+## Biometric / security-key unlock
+
+Optional. You set it up in **Settings → Biometric unlock** (needs your current master password).
+The vault key for this unlock method is released only by hardware after *it* has checked you –
+Aegis Vault never sees a fingerprint or face and never stores the master password. Your master
+password is still required after every restart, at least every 72 hours, and after 3 failed
+attempts; changing the master password or recovery key removes biometric unlock.
+
+| Platform | Method | Status |
+|----------|--------|--------|
+| Windows 10/11 | **Windows Hello** (face, fingerprint or Hello PIN, TPM-backed) – built in | Implemented and compile-checked; **not yet tested on a Windows PC** |
+| Linux / macOS | **FIDO2 security key** with PIN or built-in fingerprint (YubiKey 5, SoloKey, Nitrokey 3, …) – opt-in build below | Experimental; **not yet tested with a real key** |
+| Linux (default build) | none – Linux has no hardware key release for fingerprints, and we do not fake it | – |
+
+Build with FIDO2 support (Linux):
+
+```bash
+sudo apt install -y libudev-dev
+```
+
+```bash
+cd password-manager/apps/desktop && npm run app:build -- --features fido2
+```
+
+(`npm run app:dev -- --features fido2` for a development build.) The FIDO2 build pulls in the
+unmaintained `serde_cbor` crate (RUSTSEC-2021-0127, no known vulnerability) – see the
+[test report](password-manager/docs/security/security-test-report.md#accepted-dependency-advisories).
+
+---
+
+## Verify a download (signed releases)
+
+Every release folder contains `SHA256SUMS`, its signature `SHA256SUMS.sig`, the public key
+`allowed_signers` and `VERIFY.txt`. The list is signed with the team's OpenSSH Ed25519 release
+key; the private key never enters the repository.
+
+**Release key fingerprint:** `SHA256:TODO-FILL-IN-AFTER-INIT-KEY` (identity `release@aegis-vault`)
+
+1. Check the signature (Linux / macOS / Git Bash; Windows PowerShell: wrap in `cmd /c "…"`):
+
+   ```bash
+   ssh-keygen -Y verify -f allowed_signers -I release@aegis-vault -n file -s SHA256SUMS.sig < SHA256SUMS
+   ```
+
+   Expected: `Good "file" signature for release@aegis-vault with ED25519 key SHA256:…` – the
+   fingerprint must match the one above. Use the `allowed_signers` from this repository
+   ([`password-manager/release-signing/allowed_signers`](password-manager/release-signing/allowed_signers))
+   if you do not trust the copy in the download.
+
+2. Check your file against the signed list:
+
+   ```bash
+   sha256sum -c SHA256SUMS --ignore-missing
+   ```
+
+   (macOS: `shasum -a 256 -c SHA256SUMS --ignore-missing`; Windows:
+   `Get-FileHash .\<file> -Algorithm SHA256` and compare.)
+
+Each release also ships CycloneDX SBOMs (`sbom-*.cdx.json`) listing every Rust and npm
+dependency.
+
+**Making a release (team):** once, `password-manager/scripts/make-release.sh --init-key` (asks
+for a passphrase; key stored in `~/.config/aegis-vault-release/`, commit only
+`release-signing/allowed_signers`). Then `password-manager/scripts/make-release.sh` runs the
+security gate, builds the `.deb`, writes SBOMs, checksums and signature to
+`password-manager/release/aegis-vault-<version>/` and verifies its own output. Add the Windows
+installer built on Windows with `--skip-build --include "<path to setup.exe>"`.
 
 ---
 
 ## Testing & security checks
 
-Everything (formatting, clippy, all tests, Windows build check, cargo audit, npm audit, type
-checks, lint incl. security rules, secret scan, unsafe-code and no-logging scans). It is a bash
+Everything (formatting, clippy, all tests, Windows build check, release-binary hardening,
+cargo audit, cargo deny, npm audit, npm install-script check, type checks, lint incl. security
+rules, secret scan, IPC allow-list consistency, unsafe-code and no-logging scans). It is a bash
 script: on Windows run it from Git Bash, or run `cargo test --workspace` directly.
 
 ```bash
@@ -360,10 +455,24 @@ cd password-manager && cargo test --workspace
 cd password-manager && cargo test -p aegis-tests --test security
 ```
 
-End-to-end tests against the real app (Linux; needs the optional tools; uses a throw-away vault):
+End-to-end tests against the real app (Linux; needs the optional tools; uses a throw-away vault).
+The script builds the debug app itself and runs four suites: the UI, the native-host protocol,
+device unlock (with a simulated biometric provider – debug builds only), and the extension in a
+**real Google Chrome** (temporary profile; skipped if Chrome or the Python
+`websocket-client` module is missing – `sudo apt install python3-websocket`):
 
 ```bash
-cd password-manager/apps/desktop && npm run tauri -- build --debug --no-bundle && cd ../.. && scripts/run-e2e.sh
+password-manager/scripts/run-e2e.sh
+```
+
+One suite only: `E2E_ONLY=chrome_extension_e2e password-manager/scripts/run-e2e.sh`.
+
+Coverage-guided fuzzing of every untrusted-input parser (vault/backup files, CSV, TOTP URIs,
+bridge messages, IPC arguments) with libFuzzer – needs Rust nightly and cargo-fuzz; 5 minutes
+per target by default (`FUZZ_SECONDS=1800` for longer, or name one target):
+
+```bash
+password-manager/scripts/run-fuzz.sh
 ```
 
 Argon2id benchmark on your machine:
@@ -389,27 +498,29 @@ USS_Project/
 └── password-manager/              the product (everything that is built and submitted)
     ├── Cargo.toml                 Rust workspace
     ├── crates/
-    │   ├── crypto/                Argon2id, HKDF, XChaCha20-Poly1305, CSPRNG, zeroizing secrets
+    │   ├── crypto/                Argon2id, HKDF, XChaCha20-Poly1305, CSPRNG, zeroizing secrets, mlock'd key pool
     │   ├── vault/                 file format, data model, validation, atomic storage
-    │   ├── auth/                  throttling, recovery keys, master-password policy
+    │   ├── auth/                  throttling, device-unlock rules, recovery keys, policy, rollback witness
     │   ├── core/                  VaultService: lock state machine, CRUD, re-keying, bridge policy
     │   ├── password/              generator, passphrases, zxcvbn strength
     │   ├── totp/                  RFC 6238 TOTP
     │   ├── backup/                encrypted backups, hardened CSV import
     │   ├── clipboard/             history-excluded, verified auto-clearing clipboard
-    │   ├── biometric/             provider abstraction (no fake biometrics)
+    │   ├── biometric/             device unlock providers: Windows Hello, FIDO2 (opt-in), none
     │   ├── ipc/                   typed DTOs, errors, origin matching, bridge protocol
     │   ├── native-host/           Chrome native-messaging host binary
     │   └── winsys/                audited Windows system calls (process ACL, named pipe, clocks)
     ├── apps/
-    │   ├── desktop/               Tauri app: React UI (src/) + Rust shell (src-tauri/)
+    │   ├── desktop/               Tauri app: React UI (src/), Rust shell (src-tauri/), IPC isolation hook (isolation/)
     │   └── extension/             Chrome MV3 extension (popup only)
     ├── tests/
     │   ├── security/              adversarial tests + fuzzers
     │   ├── integration/           user-flow tests
     │   ├── e2e/                   WebDriver tests of the real app and bridge
     │   └── fuzz/                  cargo-fuzz targets (nightly Rust)
-    ├── scripts/                   security-check, run-e2e, install-native-host (.sh/.ps1), start-windows.ps1
+    ├── release-signing/           public release key (allowed_signers)
+    ├── deny.toml                  cargo-deny policy (licences, sources)
+    ├── scripts/                   security-check, run-e2e, run-fuzz, make-release, install-native-host (.sh/.ps1), start-windows.ps1
     └── docs/
         ├── README.md              index of all documentation
         ├── user-guide.md          end-user guide (submitted with the executable)
@@ -431,7 +542,7 @@ USS_Project/
 | [Security architecture](password-manager/docs/security/security-architecture.md) | Components, key hierarchy, webview & bridge hardening, Argon2id benchmark |
 | [Data flows](password-manager/docs/security/data-flow.md) | Step-by-step flows for every operation |
 | [Vault format](password-manager/docs/security/vault-format.md) | Byte-level file specification |
-| [IPC reference](password-manager/docs/security/ipc-api.md) | All 39 commands, events and the bridge protocol |
+| [IPC reference](password-manager/docs/security/ipc-api.md) | All 44 commands, events and the bridge protocol |
 | [Security test report](password-manager/docs/security/security-test-report.md) | Test inventory, results, audits, accepted advisories |
 | [Bug register](password-manager/docs/security/bug-register.md) | Every vulnerability found, root cause, fix, regression test |
 | [Known limitations](password-manager/docs/security/known-limitations.md) | What is deliberately out of scope |

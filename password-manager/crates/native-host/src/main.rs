@@ -128,6 +128,7 @@ fn forward(request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode>
     use aegis_ipc::bridge::socket_path;
 
     let path = socket_path().ok_or(BridgeErrorCode::Unavailable)?;
+    verify_socket_location(&path)?;
     let stream = UnixStream::connect(&path).map_err(|_| BridgeErrorCode::Unavailable)?;
     verify_server_is_same_user(&stream)?;
     stream
@@ -187,6 +188,35 @@ fn forward(_request: ExtensionRequest) -> Result<BridgeResponse, BridgeErrorCode
     Err(BridgeErrorCode::Unavailable)
 }
 
+/// Refuses to talk to a socket that is not in a private (0700) directory owned
+/// by this user, or that is not itself a socket owned by this user – e.g. a
+/// misconfigured or hijacked `XDG_RUNTIME_DIR`. (Checking the server's
+/// executable, as on Windows, is not possible on Linux: the desktop app is
+/// non-dumpable, so `/proc/<pid>/exe` is unreadable even for the same user;
+/// the kernel uid check below is the boundary against other accounts.)
+#[cfg(unix)]
+fn verify_socket_location(path: &std::path::Path) -> Result<(), BridgeErrorCode> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let me = current_uid();
+    let dir = path.parent().ok_or(BridgeErrorCode::Unavailable)?;
+    let dir_meta = std::fs::symlink_metadata(dir).map_err(|_| BridgeErrorCode::Unavailable)?;
+    let sock_meta = std::fs::symlink_metadata(path).map_err(|_| BridgeErrorCode::Unavailable)?;
+    let dir_ok = dir_meta.is_dir() && dir_meta.uid() == me && dir_meta.mode() & 0o077 == 0;
+    let sock_ok = sock_meta.file_type().is_socket() && sock_meta.uid() == me;
+    if dir_ok && sock_ok {
+        Ok(())
+    } else {
+        Err(BridgeErrorCode::Unavailable)
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn current_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
 /// The socket lives in the user's private runtime directory, but we still
 /// confirm with the kernel (`SO_PEERCRED`) that the listening process runs
 /// as the same user, so another account cannot impersonate the desktop app.
@@ -207,9 +237,7 @@ fn verify_server_is_same_user(stream: &std::os::unix::net::UnixStream) -> Result
             &mut len,
         )
     };
-    // SAFETY: getuid has no preconditions and cannot fail.
-    let me = unsafe { libc::getuid() };
-    if rc == 0 && cred.uid == me {
+    if rc == 0 && cred.uid == current_uid() {
         Ok(())
     } else {
         Err(BridgeErrorCode::Unavailable)
@@ -262,6 +290,27 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_location_must_be_private_and_owned() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        let base = std::env::temp_dir().join(format!("aegis-nh-test-{}", std::process::id()));
+        let dir = base.join("aegis-vault");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("bridge.sock");
+        let _listener = UnixListener::bind(&sock).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(verify_socket_location(&sock), Ok(()));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(verify_socket_location(&sock), Err(BridgeErrorCode::Unavailable), "group/other-accessible dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let not_socket = dir.join("plain");
+        std::fs::write(&not_socket, b"x").unwrap();
+        assert_eq!(verify_socket_location(&not_socket), Err(BridgeErrorCode::Unavailable), "regular file");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

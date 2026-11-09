@@ -70,7 +70,8 @@ async function send(request: HostRequest): Promise<BridgeResponse> {
     return {
       status: 'error',
       code: 'not_installed',
-      message: 'Could not reach Aegis Vault. Make sure the desktop app is running and the native host is installed (scripts/install-native-host.sh).',
+      message:
+        'Could not reach Aegis Vault. Make sure the desktop app is running and the browser bridge is installed (scripts/install-native-host.sh on Linux, scripts\\install-native-host.ps1 on Windows).',
     };
   }
 }
@@ -154,7 +155,10 @@ async function main(): Promise<void> {
     return;
   }
   lockBtn.hidden = false;
-  show(message('Waiting for approval in the Aegis Vault window…'), message('The first time you use a site after unlocking, confirm it in the desktop app.'));
+  show(
+    message('Waiting for approval in the Aegis Vault window…'),
+    message('The first time you use a site after unlocking, confirm it in the desktop app. If this popup closes meanwhile, click the Aegis Vault button again after allowing.'),
+  );
   const list = await send({ type: 'LIST_MATCHES', origin });
   if (list.status === 'ok' && list.result.kind === 'matches') {
     renderMatches(origin, list.result.matches);

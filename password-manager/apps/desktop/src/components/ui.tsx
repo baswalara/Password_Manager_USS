@@ -121,7 +121,7 @@ export function Toggle({ checked, onChange, label, description, disabled }: { ch
         onClick={() => onChange(!checked)}
         className={`relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${checked ? 'bg-accent-600' : 'bg-neutral-700'}`}
       >
-        <span className={`absolute left-0 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+        <span className={`absolute left-0 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${checked ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
       </button>
     </div>
   );
@@ -210,7 +210,7 @@ export function Modal({ title, children, onClose, footer, wide, dismissable = tr
     };
   }, []);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" role="presentation">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-xs" role="presentation">
       <div ref={ref} role="dialog" aria-modal="true" aria-label={title} className={`card flex max-h-full w-full animate-fade-in flex-col bg-neutral-900 shadow-2xl ${wide ? 'max-w-3xl' : 'max-w-lg'}`}>
         <div className="flex items-center justify-between border-b border-neutral-800 px-6 py-4">
           <h2 className="text-lg font-semibold">{title}</h2>
@@ -271,7 +271,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex flex-col gap-2" aria-live="polite">
+      <div className="pointer-events-none fixed bottom-5 right-5 z-60 flex flex-col gap-2" aria-live="polite">
         {toasts.map((t) => (
           <div
             key={t.id}

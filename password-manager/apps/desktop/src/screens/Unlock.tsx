@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { FingerprintIcon } from '../components/icons';
 import { Banner, PasswordField, Spinner } from '../components/ui';
 import { ApiError, api, errorMessage } from '../lib/api';
 import { LOCK_REASON_MESSAGES, mmss } from '../lib/format';
 import { useCountdown } from '../lib/hooks';
-import type { AppStatus, LockReason, UnlockResult } from '../lib/types';
+import type { AppStatus, DeviceUnlockInfo, LockReason, UnlockResult } from '../lib/types';
 import { AuthLayout } from './AuthLayout';
 
 export function Unlock({ status, reason, onUnlocked, onForgot }: { status: AppStatus; reason: LockReason | null; onUnlocked: (r: UnlockResult) => void; onForgot: () => void }) {
@@ -14,6 +14,29 @@ export function Unlock({ status, reason, onUnlocked, onForgot }: { status: AppSt
   const [error, setError] = useState<string | null>(null);
   const [retryAt, setRetryAt] = useState<number | null>(() => (status.retryAfterMs > 0 ? Date.now() + status.retryAfterMs : null));
   const [showBioInfo, setShowBioInfo] = useState(false);
+  const [device, setDevice] = useState<DeviceUnlockInfo | null>(null);
+  const [deviceBusy, setDeviceBusy] = useState(false);
+
+  useEffect(() => {
+    if (status.biometric.available) api.deviceUnlockInfo().then(setDevice).catch(() => undefined);
+  }, [status.biometric.available]);
+
+  const deviceSlot = device?.slots[0] ?? null;
+  const deviceReady = status.biometric.available && deviceSlot !== null && !device?.passwordRequiredReason;
+
+  async function unlockWithDevice() {
+    if (!deviceSlot || deviceBusy) return;
+    setDeviceBusy(true);
+    setError(null);
+    try {
+      onUnlocked(await api.unlockWithDevice(deviceSlot.id));
+    } catch (e) {
+      setError(errorMessage(e));
+      api.deviceUnlockInfo().then(setDevice).catch(() => undefined);
+    } finally {
+      setDeviceBusy(false);
+    }
+  }
   const wait = useCountdown(retryAt);
   const throttled = retryAt !== null && wait > 0;
 
@@ -75,12 +98,22 @@ export function Unlock({ status, reason, onUnlocked, onForgot }: { status: AppSt
           <button
             type="button"
             className="btn-ghost w-full text-neutral-400"
-            disabled={!status.biometric.available}
-            onClick={() => undefined}
+            disabled={!deviceReady || deviceBusy || busy}
+            onClick={() => void unlockWithDevice()}
             aria-describedby="bio-reason"
           >
-            <FingerprintIcon /> Unlock with biometrics
+            {deviceBusy ? <Spinner /> : <FingerprintIcon />} {status.biometric.available ? `Unlock with ${status.biometric.reason}` : 'Unlock with biometrics'}
           </button>
+          {status.biometric.available && device && !deviceSlot ? (
+            <p id="bio-reason" className="mt-1 text-center text-xs text-neutral-500">
+              Set it up in Settings after unlocking with your master password.
+            </p>
+          ) : null}
+          {status.biometric.available && deviceSlot && device?.passwordRequiredReason ? (
+            <p id="bio-reason" className="mt-1 text-center text-xs text-amber-300">
+              {device.passwordRequiredReason}
+            </p>
+          ) : null}
           {!status.biometric.available ? (
             <p id="bio-reason" className="mt-1 text-center text-xs text-neutral-500">
               Not available on this system.{' '}

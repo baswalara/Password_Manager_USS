@@ -289,6 +289,30 @@ pub struct EventDto {
     pub detail: String,
 }
 
+/// A device (biometric / security-key) unlock slot. No secrets.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSlotDto {
+    /// Slot id (hex).
+    pub id: String,
+    /// Provider kind, e.g. `windows-hello`.
+    pub kind: String,
+    /// User label.
+    pub label: String,
+    /// Creation time (UNIX seconds).
+    pub created_at: i64,
+}
+
+/// What the unlock screen and settings need to offer device unlock.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceUnlockInfo {
+    /// Slots usable with this computer's provider.
+    pub slots: Vec<DeviceSlotDto>,
+    /// If device unlock is currently refused: why (the master password is required).
+    pub password_required_reason: Option<String>,
+}
+
 /// CSV import preview (no passwords).
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

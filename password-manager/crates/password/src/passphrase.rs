@@ -53,8 +53,19 @@ impl Default for PassphrasePolicy {
     }
 }
 
-fn wordlist() -> &'static [(u32, &'static str)] {
-    eff_wordlist::large::LIST
+/// The EFF Large Wordlist (CC BY 3.0 US, see `EFF-WORDLIST-NOTICE.md`),
+/// embedded unmodified: one `dice-number<TAB>word` entry per line.
+const EFF_LARGE_WORDLIST: &str = include_str!("eff_large_wordlist.txt");
+/// Number of words in the list (6⁵ dice combinations).
+const EFF_WORDS: usize = 7776;
+
+fn wordlist() -> &'static [&'static str] {
+    static WORDS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    WORDS.get_or_init(|| {
+        let mut words = Vec::with_capacity(EFF_WORDS);
+        words.extend(EFF_LARGE_WORDLIST.lines().filter_map(|line| line.split('\t').nth(1)));
+        words
+    })
 }
 
 /// Generates a diceware-style passphrase from the EFF large wordlist.
@@ -67,7 +78,7 @@ pub fn generate_passphrase(policy: &PassphrasePolicy) -> Result<Generated, Gener
 
     let mut words: Vec<String> = Vec::with_capacity(policy.words as usize);
     for _ in 0..policy.words {
-        let word = list[random::below(list_len)? as usize].1;
+        let word = list[random::below(list_len)? as usize];
         let word = if policy.capitalize {
             let mut chars = word.chars();
             match chars.next() {
@@ -100,7 +111,12 @@ mod tests {
 
     #[test]
     fn wordlist_is_the_full_eff_large_list() {
-        assert_eq!(wordlist().len(), 7776);
+        let list = wordlist();
+        assert_eq!(list.len(), EFF_WORDS);
+        assert_eq!((list[0], list[EFF_WORDS - 1]), ("abacus", "zoom"));
+        let unique: std::collections::HashSet<_> = list.iter().collect();
+        assert_eq!(unique.len(), EFF_WORDS, "duplicate words");
+        assert!(list.iter().all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')));
     }
 
     #[test]

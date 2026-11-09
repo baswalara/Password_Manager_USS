@@ -12,6 +12,9 @@
 //! * [`boot_time`] / [`awake_time`] – a clock that keeps running in sleep and
 //!   one that stops, so the auto-lock monitor can detect suspend/hibernate.
 //! * [`input_desktop_locked`] – whether the workstation is locked.
+//! * [`system_idle`] – time since the last keyboard/mouse input in the session.
+//! * [`restrict_to_owner`] – protected owner-only ACL on a directory (the vault
+//!   folder), equivalent to `chmod 0700` and independent of inherited ACLs.
 //! * [`PipeListener`] / [`open_pipe_client`] – named pipe restricted to the
 //!   current user's SID, local clients only, squatting-resistant.
 //! * [`pipe_client_pid`], [`pipe_server_pid`], [`process_image_path`] –
@@ -37,8 +40,8 @@ use windows_sys::Win32::Foundation::{
     GetLastError, LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SetSecurityInfo, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
+    SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
     GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
@@ -65,6 +68,7 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW, SetProcessMitigationPolicy, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 /// Rights other processes of the same user keep on the app process:
 /// SYNCHRONIZE (wait for exit), PROCESS_QUERY_LIMITED_INFORMATION (Task
@@ -240,6 +244,36 @@ pub fn is_hardened() -> bool {
     HARDENED.load(Ordering::SeqCst)
 }
 
+/// Replaces the ACL of `path` (a directory) with a *protected* one that grants
+/// full access to the current user and SYSTEM only, inherited by every file
+/// created inside. Inherited ACEs from the parent (e.g. a shared or
+/// misconfigured profile folder) no longer apply – the equivalent of
+/// `chmod 0700` on Linux.
+pub fn restrict_to_owner(path: &std::path::Path) -> io::Result<()> {
+    let sid = current_user_sid().ok_or_else(|| io::Error::other("no user SID"))?;
+    let sd = SecurityDescriptor::from_sddl(&format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)"))?;
+    let dacl = sd.dacl().ok_or_else(|| io::Error::other("no DACL"))?;
+    let name = wide(path.as_os_str());
+    // SAFETY: `name` is NUL-terminated UTF-16 that outlives the call; `dacl`
+    // points into `sd`, which is alive for the duration of the call.
+    let rc = unsafe {
+        SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null(),
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(i32::try_from(rc).unwrap_or(i32::MAX)))
+    }
+}
+
 /// Time since boot, **including** time spent asleep or hibernated.
 pub fn boot_time() -> Duration {
     // SAFETY: no preconditions.
@@ -254,6 +288,19 @@ pub fn awake_time() -> Duration {
         return boot_time();
     }
     Duration::from_nanos(t.saturating_mul(100))
+}
+
+/// Time since the last keyboard or mouse input anywhere in this session.
+pub fn system_idle() -> Option<Duration> {
+    let mut info = LASTINPUTINFO { cbSize: u32::try_from(std::mem::size_of::<LASTINPUTINFO>()).ok()?, dwTime: 0 };
+    // SAFETY: `info` is a correctly sized, writable LASTINPUTINFO.
+    if unsafe { GetLastInputInfo(&mut info) } == 0 {
+        return None;
+    }
+    // Both values are in the 32-bit tick domain (wrapping after ~49.7 days).
+    // SAFETY: no preconditions.
+    let now = unsafe { GetTickCount64() } as u32;
+    Some(Duration::from_millis(u64::from(now.wrapping_sub(info.dwTime))))
 }
 
 /// True if the user's input desktop is not the normal `Default` desktop:
@@ -429,6 +476,22 @@ mod tests {
     fn own_image_path_is_found() {
         let me = process_image_path(std::process::id()).expect("image path");
         assert_eq!(me.canonicalize().unwrap(), std::env::current_exe().unwrap().canonicalize().unwrap());
+    }
+
+    #[test]
+    fn owner_only_directory_acl_is_applied() {
+        let dir = std::env::temp_dir().join(format!("aegis-winsys-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        restrict_to_owner(&dir).unwrap();
+        // Still usable by the owner afterwards, including new files inside.
+        std::fs::write(dir.join("f"), b"x").unwrap();
+        assert_eq!(std::fs::read(dir.join("f")).unwrap(), b"x");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn system_idle_is_available() {
+        assert!(system_idle().is_some());
     }
 
     #[test]

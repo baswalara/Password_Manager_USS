@@ -13,6 +13,7 @@ mod approvals;
 mod bridge_server;
 mod commands;
 mod monitor;
+mod pin_prompt;
 mod platform;
 mod state;
 
@@ -40,7 +41,7 @@ fn is_app_url(url: &url::Url) -> bool {
 }
 
 /// True only for debug builds launched by `tauri-driver` (end-to-end tests).
-fn under_e2e_automation() -> bool {
+pub(crate) fn under_e2e_automation() -> bool {
     cfg!(debug_assertions) && std::env::var("TAURI_WEBVIEW_AUTOMATION").as_deref() == Ok("true")
 }
 
@@ -61,6 +62,57 @@ fn data_dir(app: &tauri::App) -> std::path::PathBuf {
         .join("vault");
     #[cfg(not(windows))]
     app.path().app_data_dir().expect("the platform must provide an application data directory")
+}
+
+/// The biometric / security-key provider. Debug builds started with
+/// `AEGIS_SIMULATED_BIOMETRIC=1` (end-to-end tests) use a software stand-in;
+/// release builds always use the real platform provider.
+/// Builds with the experimental `fido2` feature use a FIDO2 security key on
+/// Linux/macOS (Windows uses Windows Hello).
+#[cfg_attr(not(feature = "fido2"), allow(unused_variables))]
+fn biometric_provider(
+    app: &tauri::AppHandle,
+    pin_prompts: &Arc<pin_prompt::PinPrompts>,
+) -> Arc<dyn aegis_biometric::BiometricProvider> {
+    #[cfg(debug_assertions)]
+    if std::env::var("AEGIS_SIMULATED_BIOMETRIC").as_deref() == Ok("1") {
+        return Arc::new(aegis_biometric::SimulatedProvider::new());
+    }
+    #[cfg(all(feature = "fido2", not(windows)))]
+    {
+        let app = app.clone();
+        let prompts = Arc::clone(pin_prompts);
+        let prompt: aegis_biometric::PinPrompt =
+            Arc::new(move |req: aegis_biometric::PinRequest| prompts.request(&app, req.retry, req.attempts_left));
+        return Arc::new(aegis_biometric::Fido2Provider::new(prompt));
+    }
+    #[allow(unreachable_code)]
+    Arc::from(aegis_biometric::platform_provider())
+}
+
+/// Second rollback record, outside the vault directory: the app's config
+/// directory (Linux `~/.config/<id>`, Windows `%APPDATA%\\<id>`); where that is
+/// the data directory itself (macOS), a sibling file next to it.
+fn witness_path(app: &tauri::App) -> Option<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("AEGIS_VAULT_DATA_DIR") {
+        // Scratch vaults keep their witness next to (not inside) the scratch dir.
+        let mut p = std::path::PathBuf::from(dir).into_os_string();
+        p.push(".rollback-witness.json");
+        return Some(p.into());
+    }
+    let data = data_dir(app);
+    let in_config = app.path().app_config_dir().ok().map(|c| c.join("rollback-witness.json"));
+    match in_config {
+        // Never inside the vault directory (that would defeat the purpose).
+        Some(path) if !path.starts_with(&data) => Some(path),
+        // macOS: config and data directory are the same – use a sibling file.
+        _ => {
+            let mut p = data.into_os_string();
+            p.push(".rollback-witness.json");
+            Some(p.into())
+        }
+    }
 }
 
 fn main() {
@@ -113,6 +165,11 @@ fn main() {
             commands::pending_bridge_requests,
             commands::respond_bridge_request,
             commands::bridge_info,
+            commands::device_unlock_info,
+            commands::add_device_unlock,
+            commands::remove_device_unlock,
+            commands::unlock_with_device,
+            commands::respond_device_pin,
         ])
         .setup(|app| {
             let store = VaultStore::open(data_dir(app))?;
@@ -129,7 +186,15 @@ fn main() {
                 Err(e) => return Err(Box::new(e)),
             };
             let service = Arc::new(VaultService::new(store, KdfParams::RECOMMENDED));
-            app.manage(AppState::new(service, instance_lock));
+            // Device unlock requires the master password again after a reboot.
+            let boot_secs = i64::try_from(platform::boottime().as_secs()).unwrap_or(0);
+            service.set_boot_epoch(aegis_vault::now_unix() - boot_secs);
+            if let Some(path) = witness_path(app) {
+                service.set_generation_witness(path);
+            }
+            let pin_prompts = Arc::new(pin_prompt::PinPrompts::default());
+            let provider = biometric_provider(app.handle(), &pin_prompts);
+            app.manage(AppState::new(service, instance_lock, provider, pin_prompts));
 
             // WebKit gets its own (cache) directory so the vault directory only ever
             // contains Aegis Vault's encrypted files.

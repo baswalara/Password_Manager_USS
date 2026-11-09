@@ -11,8 +11,12 @@ documented limits – not oversights.
   but the master password is typed into WebKit's separate web process, and revealed values are
   JavaScript strings there until garbage-collected. JavaScript strings cannot be zeroized.
 * **Zeroization is best effort.** Keys and plaintext buffers are wiped on drop, but the JSON
-  (de)serialiser and the allocator may leave copies in freed memory, and memory is not
-  `mlock`ed, so it could be written to swap. Use encrypted swap or no swap on shared machines.
+  (de)serialiser and the allocator may leave copies in freed memory.
+* **Only keys are memory-locked.** The DEK and wrapping keys live in an `mlock`ed pool, but the
+  *decrypted entries* (passwords, notes, TOTP seeds of the unlocked vault) are ordinary heap
+  memory and can be written to swap or the hibernation file. If the memory-lock limit
+  (`ulimit -l`) is too low, keys fall back to heap memory as well (Settings then shows "not
+  available"). Use encrypted swap or no swap on shared machines.
 * **Clipboard.** Any program running as you can read the clipboard while a secret is on it.
   Clipboard managers that ignore the `x-kde-passwordManagerHint` / Windows exclusion flags may
   keep a copy that Aegis Vault cannot recall.
@@ -23,8 +27,20 @@ documented limits – not oversights.
   of the same user; determined same-user malware is out of scope (O1).
 * **Windows screen-lock detection** treats any secure desktop (e.g. a UAC prompt) as a locked
   screen, so the vault also locks then. This errs on the side of safety.
-* **macOS:** no screen-lock detection and no browser bridge; `PT_DENY_ATTACH` only in release
-  builds.
+* **macOS:** no screen-lock detection, no browser bridge, no biometric unlock;
+  `PT_DENY_ATTACH` only in release builds.
+
+## Auto-lock
+
+* **Scripted-activity protection needs an OS idle source.** Since BUG-023 the inactivity timer
+  uses the operating system's input idle time. On Linux that is read from GNOME's Mutter idle
+  monitor only; on **KDE Plasma, Xfce, Sway and other desktops** no idle time is available and
+  the timer falls back to UI activity alone – so a malicious script inside the webview could
+  again keep the vault unlocked there (locking on sleep, and on screen lock where logind reports
+  it, still works).
+* The E2E suites run with OS idle time disabled (the test driver is not a human at a keyboard);
+  the combination logic is covered by unit tests, and the GNOME query was verified on the reference
+  desktop (Ubuntu 26.04, GNOME Wayland, 3 Oct 2026).
 
 ## Throttling and file attacks
 
@@ -32,15 +48,19 @@ documented limits – not oversights.
   offline at the Argon2id cost (≈ 0.8 s and 256 MiB per guess on the reference laptop). A
   strong master password is the real defence; the app enforces zxcvbn score ≥ 3.
 * An attacker with **write access to your files** can restore an older attempt counter and an
-  older vault. Rollback is *detected and reported* (generation counter), not prevented, because
-  there is no trusted storage outside the user's home directory.
+  older vault. Rollback is *detected and reported* (generation counter checked against the guard
+  and against a witness file outside the vault folder), not prevented: someone who can write to
+  both the vault folder and `~/.config` can roll both back. There is no trusted storage outside
+  the user's home directory (TPM-backed monotonic counters are not used).
 * Deleting the CSV export is best effort: on SSDs and copy-on-write filesystems old blocks can
   survive. Empty the trash and avoid exporting into cloud-synced folders.
 
 ## Features intentionally not provided
 
-* **No biometric unlock on Linux** – there is no hardware-backed key release (see
-  [security-architecture.md](security-architecture.md#biometric-unlock-sr-013)).
+* **No biometric unlock in the default Linux build** – there is no hardware-backed key release
+  for fingerprints (see
+  [security-architecture.md](security-architecture.md#device-biometric--security-key-unlock-sr-013)).
+  A FIDO2 security key can be used with a build that enables the experimental `fido2` feature.
 * **No automatic form filling** in the browser. The extension copies a value on request; this
   removes content scripts and any page-to-extension channel. Users must paste.
 * **Strict origin matching:** `www.example.com` and `example.com` are different sites. Save
@@ -48,12 +68,29 @@ documented limits – not oversights.
 * **No cloud sync, sharing or accounts** – local-first by design; back up with encrypted
   exports.
 * **The browser bridge works on Linux and Windows**, not on macOS.
-* **No Windows Hello unlock yet** – the Windows build reports biometrics as unavailable.
+* **Device unlock is a convenience, not a second factor.** It replaces typing the master
+  password for up to 72 hours; anyone who can make the hardware approve (e.g. a coerced
+  fingerprint) within that window can unlock. The master password is still needed after every
+  restart, every 72 h and after 3 device failures.
+
+## Untested code (honest status)
+
+* **Windows Hello provider** – compiled and linted for Windows, **never run on Windows
+  hardware**. It assumes Windows Hello key-credential signatures are deterministic
+  (RSASSA-PKCS1-v1_5); if a device produced randomised signatures, unlock would fail safely
+  (wrong key), not open the vault.
+* **FIDO2 provider and its PIN dialog** – compiled and linked (feature `fido2`), **never tested
+  with a real security key**. The PIN dialog is covered by a unit test of the request/response
+  logic only; the simulated provider used in the E2E suite never asks for a PIN.
+  `serde_cbor` (unmaintained, RUSTSEC-2021-0127) is pulled in only by this feature.
+* The device-unlock flow itself (rules, slots, UI) is tested end-to-end with a **simulated**
+  provider (debug builds only).
 
 ## Platform verification
 
-* **Linux** is fully tested: unit/integration/adversarial tests, 34 end-to-end checks against
-  the real app, manual checks on a real desktop.
+* **Linux** is fully tested: 182 unit/integration/adversarial tests, 49 end-to-end checks
+  against the real app (UI, bridge, device unlock with a simulated provider, real Chrome),
+  coverage-guided fuzzing, manual checks on a real GNOME desktop.
 * **Windows** code is compiled and linted (`clippy -D warnings`) for `x86_64-pc-windows-msvc`
   by `scripts/security-check.sh`; its 4 Windows-only tests (owner-only named pipe round trip
   and peer identification, user SID, image path, clocks) and the rest of the suite run with

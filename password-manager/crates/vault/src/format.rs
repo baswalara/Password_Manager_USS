@@ -63,6 +63,14 @@ const LABEL_KEK_RECOVERY: &[u8] = b"aegis-vault/v1/kek/recovery";
 const LABEL_PAYLOAD_KEY: &[u8] = b"aegis-vault/v1/payload";
 const AAD_SLOT_PASSWORD: &[u8] = b"aegis-vault/v1/slot/password\0";
 const AAD_SLOT_RECOVERY: &[u8] = b"aegis-vault/v1/slot/recovery\0";
+const LABEL_KEK_DEVICE: &[u8] = b"aegis-vault/v1/kek/device";
+const AAD_SLOT_DEVICE: &[u8] = b"aegis-vault/v1/slot/device\0";
+/// Maximum number of device (biometric / security-key) unlock slots.
+pub const MAX_DEVICE_SLOTS: usize = 4;
+/// Maximum size of a provider handle stored in a device slot.
+pub const MAX_DEVICE_HANDLE_LEN: usize = 2048;
+const MAX_DEVICE_LABEL_CHARS: usize = 64;
+const DEVICE_SLOT_ID_LEN: usize = 16;
 
 // ---------------------------------------------------------------- wire types
 
@@ -76,6 +84,22 @@ struct HeaderWire {
     password_slot: SlotWire,
     recovery_slot: RecoverySlotWire,
     payload_nonce: String,
+    /// Optional device unlock slots (absent in vaults without any).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    device_slots: Vec<DeviceSlotWire>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceSlotWire {
+    id: String,
+    kind: String,
+    label: String,
+    created_at: i64,
+    handle: String,
+    salt: String,
+    nonce: String,
+    wrapped_key: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,6 +142,108 @@ pub struct VaultKeySlots {
     pub recovery_salt: [u8; SALT_LEN],
     /// DEK wrapped under the recovery-key-derived KEK.
     pub recovery_slot: WrappedKey,
+    /// Optional hardware-protected unlock slots (Windows Hello, security key).
+    /// Dropped whenever the vault is re-keyed.
+    pub device_slots: Vec<DeviceSlot>,
+}
+
+/// An unlock slot whose key is protected by a platform mechanism (Windows
+/// Hello key credential, FIDO2 security key) that releases it only after the
+/// user's face, fingerprint or PIN is verified by that hardware.
+///
+/// The DEK is wrapped under `HKDF(device key, salt, label ‖ vault id ‖ slot id)`;
+/// the device key itself is never stored – only the provider's opaque
+/// `handle`, from which the provider recovers it after verification. Vault
+/// id, slot id, kind, label, salt and handle are bound into the wrap's AAD.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceSlot {
+    /// Random slot id.
+    pub id: [u8; DEVICE_SLOT_ID_LEN],
+    /// Provider kind, e.g. `windows-hello`, `fido2`.
+    pub kind: String,
+    /// User-visible label, e.g. "YubiKey 5C".
+    pub label: String,
+    /// Creation time (UNIX seconds).
+    pub created_at: i64,
+    /// Provider handle (opaque, provider-specific, not secret on its own).
+    pub handle: Vec<u8>,
+    /// HKDF salt for the slot KEK.
+    pub salt: [u8; SALT_LEN],
+    /// DEK wrapped under the slot KEK.
+    pub wrapped: WrappedKey,
+}
+
+fn valid_device_kind(kind: &str) -> bool {
+    (1..=32).contains(&kind.len()) && kind.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn valid_device_label(label: &str) -> bool {
+    let n = label.chars().count();
+    (1..=MAX_DEVICE_LABEL_CHARS).contains(&n)
+        && !label.chars().any(|c| c.is_control() || crate::validate::is_spoofing_char(c))
+}
+
+fn device_slot_aad(vault_id: &[u8; VAULT_ID_LEN], slot: &DeviceSlot) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(128 + slot.handle.len());
+    aad.extend_from_slice(AAD_SLOT_DEVICE);
+    aad.extend_from_slice(vault_id);
+    aad.extend_from_slice(&slot.id);
+    for part in [slot.kind.as_bytes(), slot.label.as_bytes(), &slot.salt, &slot.handle] {
+        aad.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_le_bytes());
+        aad.extend_from_slice(part);
+    }
+    aad
+}
+
+fn device_kek(
+    device_key: &SecretKey,
+    slot: &DeviceSlot,
+    vault_id: &[u8; VAULT_ID_LEN],
+) -> Result<SecretKey, CryptoError> {
+    let mut info = labelled(LABEL_KEK_DEVICE, vault_id);
+    info.extend_from_slice(&slot.id);
+    kdf::hkdf_sha256(device_key.expose(), &slot.salt, &info)
+}
+
+impl DeviceSlot {
+    /// Wraps `dek` for a new device slot. `device_key` is the random key the
+    /// provider protects; `handle` is what the provider returned for it.
+    pub fn create(
+        vault_id: &[u8; VAULT_ID_LEN],
+        dek: &SecretKey,
+        device_key: &SecretKey,
+        kind: &str,
+        label: &str,
+        handle: Vec<u8>,
+        created_at: i64,
+    ) -> Result<Self, VaultError> {
+        if !valid_device_kind(kind) {
+            return Err(VaultError::Format("bad device kind"));
+        }
+        if !valid_device_label(label) {
+            return Err(VaultError::Invalid("label"));
+        }
+        if handle.is_empty() || handle.len() > MAX_DEVICE_HANDLE_LEN {
+            return Err(VaultError::Format("bad device handle"));
+        }
+        let mut slot = DeviceSlot {
+            id: random::bytes::<DEVICE_SLOT_ID_LEN>()?,
+            kind: kind.to_owned(),
+            label: label.to_owned(),
+            created_at,
+            handle,
+            salt: random::bytes::<SALT_LEN>()?,
+            wrapped: WrappedKey { nonce: [0; NONCE_LEN], ciphertext: [0; WRAPPED_KEY_LEN] },
+        };
+        let kek = device_kek(device_key, &slot, vault_id)?;
+        slot.wrapped = aead::wrap_key(&kek, dek, &device_slot_aad(vault_id, &slot))?;
+        Ok(slot)
+    }
+
+    /// Hex form of the slot id.
+    pub fn id_hex(&self) -> String {
+        hex_encode(&self.id)
+    }
 }
 
 fn password_slot_aad(vault_id: &[u8; VAULT_ID_LEN], kdf: &KdfParams, salt: &[u8; SALT_LEN]) -> Vec<u8> {
@@ -182,7 +308,7 @@ impl VaultKeySlots {
         let password_slot = aead::wrap_key(&kek_pw, dek, &password_slot_aad(vault_id, &kdf, &salt))?;
         let kek_rk = recovery_kek(recovery, &recovery_salt, vault_id)?;
         let recovery_slot = aead::wrap_key(&kek_rk, dek, &recovery_slot_aad(vault_id, &recovery_salt))?;
-        Ok(Self { kdf, salt, password_slot, recovery_salt, recovery_slot })
+        Ok(Self { kdf, salt, password_slot, recovery_salt, recovery_slot, device_slots: Vec::new() })
     }
 }
 
@@ -213,6 +339,41 @@ fn read_u32(b: &[u8], at: usize) -> Option<usize> {
 
 fn decode_field<const N: usize>(s: &str, what: &'static str) -> Result<[u8; N], VaultError> {
     b64_decode_array::<N>(s).map_err(|_| VaultError::Format(what))
+}
+
+fn parse_device_slots(wire: &[DeviceSlotWire]) -> Result<Vec<DeviceSlot>, VaultError> {
+    if wire.len() > MAX_DEVICE_SLOTS {
+        return Err(VaultError::Format("too many device slots"));
+    }
+    let mut slots: Vec<DeviceSlot> = Vec::with_capacity(wire.len());
+    for w in wire {
+        let id: [u8; DEVICE_SLOT_ID_LEN] =
+            hex_decode(&w.id).ok().and_then(|v| v.try_into().ok()).ok_or(VaultError::Format("bad device slot id"))?;
+        if slots.iter().any(|s| s.id == id) {
+            return Err(VaultError::Format("duplicate device slot"));
+        }
+        if !valid_device_kind(&w.kind) || !valid_device_label(&w.label) {
+            return Err(VaultError::Format("bad device slot"));
+        }
+        let handle =
+            aegis_crypto::encoding::b64_decode(&w.handle).map_err(|_| VaultError::Format("bad device handle"))?;
+        if handle.is_empty() || handle.len() > MAX_DEVICE_HANDLE_LEN {
+            return Err(VaultError::Format("bad device handle"));
+        }
+        slots.push(DeviceSlot {
+            id,
+            kind: w.kind.clone(),
+            label: w.label.clone(),
+            created_at: w.created_at,
+            handle,
+            salt: decode_field::<SALT_LEN>(&w.salt, "bad salt")?,
+            wrapped: WrappedKey {
+                nonce: decode_field::<NONCE_LEN>(&w.nonce, "bad nonce")?,
+                ciphertext: decode_field::<WRAPPED_KEY_LEN>(&w.wrapped_key, "bad slot")?,
+            },
+        });
+    }
+    Ok(slots)
 }
 
 impl ParsedVault {
@@ -268,6 +429,7 @@ impl ParsedVault {
                 nonce: decode_field::<NONCE_LEN>(&header.recovery_slot.nonce, "bad nonce")?,
                 ciphertext: decode_field::<WRAPPED_KEY_LEN>(&header.recovery_slot.wrapped_key, "bad slot")?,
             },
+            device_slots: parse_device_slots(&header.device_slots)?,
         };
         Ok(Self {
             vault_id,
@@ -299,6 +461,15 @@ impl ParsedVault {
         let kek = recovery_kek(secret, &s.recovery_salt, &self.vault_id)?;
         aead::unwrap_key(&kek, &s.recovery_slot, &recovery_slot_aad(&self.vault_id, &s.recovery_salt))
             .map_err(|_| VaultError::WrongKey)
+    }
+
+    /// Unwraps the DEK with the device key the provider released for slot
+    /// `slot_id`. Fails with [`VaultError::WrongKey`] for a wrong key.
+    pub fn unlock_with_device(&self, slot_id: &str, device_key: &SecretKey) -> Result<SecretKey, VaultError> {
+        let slot =
+            self.slots.device_slots.iter().find(|s| s.id_hex() == slot_id).ok_or(VaultError::Invalid("device slot"))?;
+        let kek = device_kek(device_key, slot, &self.vault_id)?;
+        aead::unwrap_key(&kek, &slot.wrapped, &device_slot_aad(&self.vault_id, slot)).map_err(|_| VaultError::WrongKey)
     }
 
     /// Authenticates and decrypts the payload. A key that opened a slot but
@@ -351,7 +522,24 @@ pub fn encode(
             wrapped_key: b64_encode(&slots.recovery_slot.ciphertext),
         },
         payload_nonce: b64_encode(&payload_nonce),
+        device_slots: slots
+            .device_slots
+            .iter()
+            .map(|d| DeviceSlotWire {
+                id: hex_encode(&d.id),
+                kind: d.kind.clone(),
+                label: d.label.clone(),
+                created_at: d.created_at,
+                handle: b64_encode(&d.handle),
+                salt: b64_encode(&d.salt),
+                nonce: b64_encode(&d.wrapped.nonce),
+                wrapped_key: b64_encode(&d.wrapped.ciphertext),
+            })
+            .collect(),
     };
+    if slots.device_slots.len() > MAX_DEVICE_SLOTS {
+        return Err(VaultError::Format("too many device slots"));
+    }
     let header_bytes = serde_json::to_vec(&header).map_err(|_| VaultError::Format("header encoding"))?;
     if header_bytes.len() > MAX_HEADER_LEN {
         return Err(VaultError::TooLarge);
@@ -421,6 +609,77 @@ mod tests {
         let slots = VaultKeySlots::create(&id, &dek, PW, &rk, KdfParams::MINIMUM).unwrap();
         let bytes = encode(&id, 1, &slots, &dek, &sample_data()).unwrap();
         (bytes, dek, rk)
+    }
+
+    fn with_device_slot(label: &str) -> (Vec<u8>, SecretKey, SecretKey, String, [u8; VAULT_ID_LEN]) {
+        let id = new_vault_id().unwrap();
+        let dek = SecretKey::generate().unwrap();
+        let rk = random::bytes::<RECOVERY_SECRET_LEN>().unwrap();
+        let mut slots = VaultKeySlots::create(&id, &dek, PW, &rk, KdfParams::MINIMUM).unwrap();
+        let device_key = SecretKey::generate().unwrap();
+        let slot = DeviceSlot::create(&id, &dek, &device_key, "test", label, b"provider-handle".to_vec(), 7).unwrap();
+        let slot_id = slot.id_hex();
+        slots.device_slots.push(slot);
+        let bytes = encode(&id, 1, &slots, &dek, &sample_data()).unwrap();
+        (bytes, dek, device_key, slot_id, id)
+    }
+
+    #[test]
+    fn device_slot_roundtrip_and_wrong_key() {
+        let (bytes, dek, device_key, slot_id, _) = with_device_slot("Test key");
+        let parsed = ParsedVault::parse(&bytes).unwrap();
+        assert_eq!(parsed.slots.device_slots.len(), 1);
+        assert_eq!(parsed.slots.device_slots[0].label, "Test key");
+        let got = parsed.unlock_with_device(&slot_id, &device_key).unwrap();
+        assert_eq!(got.expose(), dek.expose());
+        let wrong = SecretKey::generate().unwrap();
+        assert!(matches!(parsed.unlock_with_device(&slot_id, &wrong), Err(VaultError::WrongKey)));
+        assert!(matches!(parsed.unlock_with_device("00", &device_key), Err(VaultError::Invalid(_))));
+        // Password slot still works and vaults without device slots stay unchanged.
+        assert!(parsed.unlock_with_password(PW).is_ok());
+        let (plain, _, _) = make();
+        assert!(!String::from_utf8_lossy(&plain).contains("device_slots"));
+    }
+
+    #[test]
+    fn device_slot_cannot_be_moved_to_another_vault() {
+        let (bytes_a, _, key_a, slot_a, _) = with_device_slot("A");
+        let a = ParsedVault::parse(&bytes_a).unwrap();
+        // Transplant vault A's device slot into vault B's (well-formed) header.
+        let (bytes_b, _, _, _, id_b) = with_device_slot("B");
+        let mut b = ParsedVault::parse(&bytes_b).unwrap();
+        b.slots.device_slots = a.slots.device_slots.clone();
+        assert_ne!(b.vault_id, a.vault_id);
+        assert_eq!(b.vault_id, id_b);
+        assert!(matches!(b.unlock_with_device(&slot_a, &key_a), Err(VaultError::WrongKey)));
+    }
+
+    #[test]
+    fn device_slot_metadata_is_authenticated() {
+        let (bytes, _, device_key, slot_id, _) = with_device_slot("Original");
+        let mut parsed = ParsedVault::parse(&bytes).unwrap();
+        parsed.slots.device_slots[0].label = "Renamed".into();
+        assert!(matches!(parsed.unlock_with_device(&slot_id, &device_key), Err(VaultError::WrongKey)));
+        let mut parsed = ParsedVault::parse(&bytes).unwrap();
+        parsed.slots.device_slots[0].handle = b"other-handle".to_vec();
+        assert!(matches!(parsed.unlock_with_device(&slot_id, &device_key), Err(VaultError::WrongKey)));
+    }
+
+    #[test]
+    fn device_slot_limits_are_enforced() {
+        let id = new_vault_id().unwrap();
+        let dek = SecretKey::generate().unwrap();
+        let k = SecretKey::generate().unwrap();
+        assert!(DeviceSlot::create(&id, &dek, &k, "Bad Kind", "x", vec![1], 0).is_err());
+        assert!(DeviceSlot::create(&id, &dek, &k, "test", "", vec![1], 0).is_err());
+        assert!(DeviceSlot::create(&id, &dek, &k, "test", "a\u{202e}b", vec![1], 0).is_err());
+        assert!(DeviceSlot::create(&id, &dek, &k, "test", "ok", vec![0; MAX_DEVICE_HANDLE_LEN + 1], 0).is_err());
+        let rk = random::bytes::<RECOVERY_SECRET_LEN>().unwrap();
+        let mut slots = VaultKeySlots::create(&id, &dek, PW, &rk, KdfParams::MINIMUM).unwrap();
+        for i in 0..=MAX_DEVICE_SLOTS {
+            slots.device_slots.push(DeviceSlot::create(&id, &dek, &k, "test", &format!("k{i}"), vec![1], 0).unwrap());
+        }
+        assert!(encode(&id, 1, &slots, &dek, &sample_data()).is_err());
     }
 
     #[test]

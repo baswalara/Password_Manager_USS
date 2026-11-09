@@ -128,7 +128,7 @@ export function CredentialDetailPane({ id, onEdit, onDeleted, onChanged, onCopie
       <div className="flex items-start gap-4">
         <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-accent-600/20 text-2xl font-bold uppercase text-accent-200">{detail.title.slice(0, 1)}</div>
         <div className="min-w-0 flex-1">
-          <h2 className="break-words text-2xl font-bold leading-tight">{detail.title}</h2>
+          <h2 className="wrap-break-word text-2xl font-bold leading-tight">{detail.title}</h2>
           {detail.host ? <p className="mt-0.5 text-sm text-neutral-400">{detail.host}</p> : null}
           {detail.tags.length ? (
             <div className="mt-2 flex flex-wrap gap-1.5">
@@ -241,7 +241,7 @@ export function CredentialDetailPane({ id, onEdit, onDeleted, onChanged, onCopie
               </button>
             }
           >
-            {notes !== null ? <p className="selectable whitespace-pre-wrap break-words text-neutral-200">{notes}</p> : <span className="text-neutral-500">Hidden – secure notes are shown on request</span>}
+            {notes !== null ? <p className="selectable whitespace-pre-wrap wrap-break-word text-neutral-200">{notes}</p> : <span className="text-neutral-500">Hidden – secure notes are shown on request</span>}
           </Row>
         ) : null}
       </div>

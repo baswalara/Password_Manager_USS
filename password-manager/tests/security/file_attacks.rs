@@ -276,6 +276,54 @@ fn rollback_to_an_older_vault_is_detected() {
     assert!(r.rollback_detected);
 }
 
+/// SR-027/T3: restoring an old copy of the *whole vault folder* (vault file,
+/// previous generation and unlock-guard state together) is still detected,
+/// thanks to the generation witness kept outside that folder.
+#[test]
+fn whole_folder_rollback_is_detected_by_the_witness() {
+    let base = tempfile::tempdir().unwrap();
+    let vault_dir = base.path().join("vault");
+    let witness = base.path().join("config").join("rollback-witness.json");
+    fs::create_dir_all(&vault_dir).unwrap();
+
+    let snapshot = base.path().join("old-copy");
+    {
+        let svc = service(&vault_dir);
+        svc.set_generation_witness(&witness);
+        create(&svc);
+        svc.add(input("One", "u", "p1", "")).unwrap();
+        svc.lock();
+        copy_dir(&vault_dir, &snapshot); // attacker / old backup / sync conflict
+        svc.unlock(STRONG_PW).unwrap();
+        svc.add(input("Two", "u", "p2", "")).unwrap();
+        svc.lock();
+    }
+    fs::remove_dir_all(&vault_dir).unwrap();
+    copy_dir(&snapshot, &vault_dir);
+
+    // Without a witness the guard (rolled back with the folder) cannot tell.
+    let blind = service(&vault_dir);
+    assert!(!blind.unlock(STRONG_PW).unwrap().rollback_detected);
+    blind.lock();
+    drop(blind);
+    fs::remove_dir_all(&vault_dir).unwrap();
+    copy_dir(&snapshot, &vault_dir);
+
+    let svc = service(&vault_dir);
+    svc.set_generation_witness(&witness);
+    assert!(svc.unlock(STRONG_PW).unwrap().rollback_detected, "whole-folder rollback went unnoticed");
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() && entry.file_name() != "instance.lock" {
+            fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
 /// SR-005/T2: backups are encrypted, tamper-evident and restorable.
 #[test]
 fn backups_are_encrypted_and_tamper_evident() {

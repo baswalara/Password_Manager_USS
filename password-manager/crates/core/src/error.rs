@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use aegis_auth::{PolicyError, RecoveryKeyError};
+use aegis_auth::{DeviceUnlockDenied, PolicyError, RecoveryKeyError};
 use aegis_backup::{BackupError, ImportError};
 use aegis_crypto::CryptoError;
 use aegis_ipc::{ErrorCode, ErrorDto};
@@ -59,8 +59,27 @@ pub enum CoreError {
     BridgeDisabled,
     /// The site has not been approved for the bridge.
     NotApproved,
+    /// Device unlock refused: the master password is required now.
+    DeviceUnlockDenied(DeviceUnlockDenied),
+    /// The biometric / security-key check failed or was cancelled.
+    BiometricRejected,
+    /// No biometric / security-key provider on this computer.
+    BiometricUnavailable,
     /// Internal error.
     Internal,
+}
+
+/// User-facing reason why the master password is required.
+pub fn device_denied_message(reason: DeviceUnlockDenied) -> &'static str {
+    match reason {
+        DeviceUnlockDenied::PasswordRequiredAfterTimeout => {
+            "Enter your master password – it is required at least every 72 hours."
+        }
+        DeviceUnlockDenied::PasswordRequiredAfterRestart => {
+            "Enter your master password – it is required after the computer restarts."
+        }
+        DeviceUnlockDenied::TooManyFailures => "Biometric unlock failed too many times. Enter your master password.",
+    }
 }
 
 impl From<VaultError> for CoreError {
@@ -175,6 +194,17 @@ impl From<CoreError> for ErrorDto {
             CoreError::Generator(g) => ErrorDto::new(C::InvalidInput, g.to_string()),
             CoreError::BridgeDisabled => ErrorDto::new(C::NotSupported, "Browser access is turned off."),
             CoreError::NotApproved => ErrorDto::new(C::Locked, "This website has not been approved."),
+            CoreError::DeviceUnlockDenied(reason) => {
+                let mut d = ErrorDto::new(C::InvalidInput, device_denied_message(reason));
+                d.field = Some("master_password".to_owned());
+                d
+            }
+            CoreError::BiometricRejected => {
+                ErrorDto::new(C::WrongPassword, "Not recognised. Try again, or unlock with your master password.")
+            }
+            CoreError::BiometricUnavailable => {
+                ErrorDto::new(C::NotSupported, "Biometric unlock is not available on this computer.")
+            }
             CoreError::Internal => ErrorDto::internal(),
         }
     }

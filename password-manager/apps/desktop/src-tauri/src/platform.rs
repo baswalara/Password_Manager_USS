@@ -9,6 +9,7 @@
 //! | `boottime`          | `CLOCK_BOOTTIME`              | `GetTickCount64`                      | `CLOCK_MONOTONIC`        |
 //! | `awake_time`        | `CLOCK_MONOTONIC`             | `QueryUnbiasedInterruptTime`          | `mach_absolute_time`     |
 //! | `session_locked`    | logind `LockedHint`           | input desktop ≠ `Default`             | not detected             |
+//! | `system_idle`       | GNOME Mutter idle monitor     | `GetLastInputInfo`                    | IOKit `HIDIdleTime`      |
 
 use std::time::Duration;
 
@@ -160,41 +161,85 @@ pub fn peer_credentials(fd: std::os::fd::RawFd) -> Option<(i32, u32)> {
     (rc == 0).then_some((cred.pid, cred.uid))
 }
 
-/// Whether the desktop session is currently locked (screen locker active),
-/// using systemd-logind's `LockedHint`. The query has a hard timeout so a
-/// hung D-Bus can never stall the auto-lock monitor.
-#[cfg(target_os = "linux")]
-pub fn session_locked() -> bool {
+/// Runs a small system query with a hard timeout (a hung D-Bus or tool must
+/// never stall the auto-lock monitor) and returns its first bytes of output.
+#[cfg(unix)]
+fn query(program: &str, args: &[&str]) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    let Ok(mut child) = Command::new("loginctl")
-        .args(["show-session", "auto", "-p", "LockedHint", "--value"])
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-    else {
-        return false;
-    };
+        .ok()?;
     let deadline = Instant::now() + Duration::from_millis(1500);
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
     let mut out = String::new();
-    if let Some(stdout) = child.stdout.take() {
-        let _ = stdout.take(64).read_to_string(&mut out);
-    }
-    out.trim() == "yes"
+    child.stdout.take()?.take(4096).read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+/// Whether the desktop session is currently locked (screen locker active),
+/// using systemd-logind's `LockedHint`.
+#[cfg(target_os = "linux")]
+pub fn session_locked() -> bool {
+    query("loginctl", &["show-session", "auto", "-p", "LockedHint", "--value"]).is_some_and(|o| o.trim() == "yes")
+}
+
+/// Time since the last keyboard/mouse input anywhere in the session, if the
+/// desktop can tell (GNOME's idle monitor; works on Wayland and X11).
+#[cfg(target_os = "linux")]
+pub fn system_idle() -> Option<Duration> {
+    let out = query(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.gnome.Mutter.IdleMonitor",
+            "--object-path",
+            "/org/gnome/Mutter/IdleMonitor/Core",
+            "--method",
+            "org.gnome.Mutter.IdleMonitor.GetIdletime",
+        ],
+    )?;
+    // "(uint64 274787,)"
+    let ms: u64 = out.trim().trim_start_matches("(uint64 ").trim_end_matches(",)").parse().ok()?;
+    Some(Duration::from_millis(ms))
+}
+
+/// macOS: IOKit's HIDIdleTime (nanoseconds since the last input event).
+#[cfg(target_os = "macos")]
+pub fn system_idle() -> Option<Duration> {
+    let out = query("ioreg", &["-c", "IOHIDSystem", "-d", "4"])?;
+    let line = out.lines().find(|l| l.contains("\"HIDIdleTime\""))?;
+    let ns: u64 = line.rsplit('=').next()?.trim().parse().ok()?;
+    Some(Duration::from_nanos(ns))
+}
+
+#[cfg(windows)]
+pub fn system_idle() -> Option<Duration> {
+    aegis_winsys::system_idle()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn system_idle() -> Option<Duration> {
+    None
 }
 
 /// Windows: the workstation is locked when the input desktop is no longer

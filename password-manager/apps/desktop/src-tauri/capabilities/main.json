@@ -46,6 +46,11 @@
     "allow-open-credential-url",
     "allow-pending-bridge-requests",
     "allow-respond-bridge-request",
-    "allow-bridge-info"
+    "allow-bridge-info",
+    "allow-device-unlock-info",
+    "allow-add-device-unlock",
+    "allow-remove-device-unlock",
+    "allow-unlock-with-device",
+    "allow-respond-device-pin"
   ]
 }

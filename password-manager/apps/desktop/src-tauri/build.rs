@@ -42,6 +42,11 @@ const COMMANDS: &[&str] = &[
     "pending_bridge_requests",
     "respond_bridge_request",
     "bridge_info",
+    "device_unlock_info",
+    "add_device_unlock",
+    "remove_device_unlock",
+    "unlock_with_device",
+    "respond_device_pin",
 ];
 
 fn main() {

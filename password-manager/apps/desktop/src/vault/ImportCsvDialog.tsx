@@ -156,9 +156,9 @@ export function ImportCsvDialog({ onClose }: { onClose: () => void }) {
               <tbody className="divide-y divide-neutral-800">
                 {preview.rows.map((r, i) => (
                   <tr key={`${r.title}-${r.username}-${i}`} className={r.duplicate ? 'opacity-50' : ''}>
-                    <td className="max-w-[10rem] truncate px-3 py-1.5">{r.title}</td>
-                    <td className="max-w-[10rem] truncate px-3 py-1.5 text-neutral-400">{r.username}</td>
-                    <td className="max-w-[12rem] truncate px-3 py-1.5 text-neutral-400">{r.url}</td>
+                    <td className="max-w-40 truncate px-3 py-1.5">{r.title}</td>
+                    <td className="max-w-40 truncate px-3 py-1.5 text-neutral-400">{r.username}</td>
+                    <td className="max-w-48 truncate px-3 py-1.5 text-neutral-400">{r.url}</td>
                     <td className="px-3 py-1.5 text-xs">{r.duplicate ? 'already saved' : r.hasPassword ? 'new' : 'new (no password)'}</td>
                   </tr>
                 ))}

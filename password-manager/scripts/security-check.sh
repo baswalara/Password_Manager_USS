@@ -44,11 +44,43 @@ windows_check() {
   return "$status"
 }
 run "Windows build check (clippy, x86_64-pc-windows-msvc)" windows_check
+
+binary_hardening() {
+  # Release binaries (if built): position-independent, full RELRO (immediate
+  # binding), non-executable stack, release profile with overflow checks.
+  grep -A3 '^\[profile.release\]' Cargo.toml | grep -q 'overflow-checks = true' || { echo "release profile lacks overflow-checks"; return 1; }
+  local bin found=0
+  for bin in target/release/aegis-vault target/release/aegis-native-host; do
+    [ -f "$bin" ] || continue
+    found=1
+    readelf -hW "$bin" | grep -q 'DYN (Position-Independent' || { echo "$bin: not PIE"; return 1; }
+    readelf -lW "$bin" | grep -q 'GNU_RELRO' || { echo "$bin: no RELRO"; return 1; }
+    readelf -dW "$bin" | grep -q 'BIND_NOW' || { echo "$bin: RELRO is not full (no BIND_NOW)"; return 1; }
+    readelf -lW "$bin" | grep 'GNU_STACK' | grep -q 'RWE' && { echo "$bin: executable stack"; return 1; }
+  done
+  [ "$found" -eq 1 ] || echo "no release binaries built yet: profile checked only"
+  return 0
+}
+if command -v readelf >/dev/null 2>&1; then
+  run "Release binary hardening (PIE, full RELRO, NX, overflow checks)" binary_hardening
+fi
 if command -v cargo-audit >/dev/null 2>&1; then
   run "Rust dependency advisories (cargo audit)" cargo audit --deny warnings
 else
   echo "cargo-audit not installed: cargo install cargo-audit --locked"; failures=$((failures + 1))
 fi
+if command -v cargo-deny >/dev/null 2>&1; then
+  run "Rust supply chain: licences, sources, bans (cargo deny)" cargo deny --log-level error check
+else
+  echo "cargo-deny not installed: cargo install cargo-deny --locked"; failures=$((failures + 1))
+fi
+npm_scripts_disabled() {
+  local d
+  for d in apps/desktop apps/extension; do
+    grep -qx 'ignore-scripts=true' "$d/.npmrc" 2>/dev/null || { echo "$d/.npmrc must set ignore-scripts=true"; return 1; }
+  done
+}
+run "npm dependency install scripts disabled" npm_scripts_disabled
 run "Frontend dependency advisories (npm audit)" npm --prefix apps/desktop audit --audit-level=low
 run "Extension dependency advisories (npm audit)" npm --prefix apps/extension audit --audit-level=low
 run "Frontend type check (strict)"   npm --prefix apps/desktop run --silent typecheck
@@ -68,10 +100,29 @@ secret_scan() {
 }
 run "Secret scan" secret_scan
 
+command_lists_match() {
+  # The IPC allow-list exists in three places that must agree exactly:
+  # build.rs (permissions), capabilities/main.json (grants) and the isolation
+  # hook (apps/desktop/isolation/index.js).
+  python3 - <<'PY'
+import json, re, sys
+base = "apps/desktop"
+build = set(re.findall(r'"([a-z_]+)"', open(f"{base}/src-tauri/build.rs").read().split("const COMMANDS")[1].split("];")[0]))
+caps = {p[len("allow-"):].replace("-", "_") for p in json.load(open(f"{base}/src-tauri/capabilities/main.json"))["permissions"] if p.startswith("allow-")}
+hook = set(re.findall(r"'([a-z_]+)'", open(f"{base}/isolation/index.js").read().split("const COMMANDS = [")[1].split("];")[0]))
+ok = build == caps == hook
+if not ok:
+    print("build.rs vs capabilities:", sorted(build ^ caps))
+    print("build.rs vs isolation hook:", sorted(build ^ hook))
+sys.exit(0 if ok else 1)
+PY
+}
+run "IPC allow-list identical in build.rs, capabilities and isolation hook" command_lists_match
+
 unsafe_scan() {
-  # `unsafe` is allowed only in the three audited OS-integration modules.
+  # `unsafe` is allowed only in the four audited modules (OS integration + locked key pool).
   local hits
-  hits=$(grep -rln --include='*.rs' -E '\bunsafe\s*\{' crates apps tests | grep -vE 'apps/desktop/src-tauri/src/platform.rs|crates/native-host/src/main.rs|crates/winsys/src/lib.rs' || true)
+  hits=$(grep -rln --include='*.rs' -E '\bunsafe\s*\{' crates apps tests | grep -vE 'apps/desktop/src-tauri/src/platform.rs|crates/native-host/src/main.rs|crates/winsys/src/lib.rs|crates/crypto/src/locked.rs' || true)
   if [ -n "$hits" ]; then echo "unexpected unsafe code in: $hits"; return 1; fi
 }
 run "Unsafe code confined to audited modules" unsafe_scan

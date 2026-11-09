@@ -77,7 +77,7 @@ export function Shell({ unlockInfo, onLock, onRecoveryKey }: { unlockInfo: Unloc
 
   return (
     <div className="flex h-full">
-      <aside className="flex w-[4.5rem] shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 px-3 py-5 lg:w-60">
+      <aside className="flex w-18 shrink-0 flex-col border-r border-neutral-800 bg-neutral-950 px-3 py-5 lg:w-60">
         <div className="mb-8 flex items-center gap-3 px-1 lg:px-2">
           <Logo size={34} />
           <div className="hidden lg:block">

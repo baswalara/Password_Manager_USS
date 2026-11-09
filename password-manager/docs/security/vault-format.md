@@ -43,13 +43,21 @@ cryptographic work.
   },
   "password_slot": { "nonce": "base64(24 bytes)", "wrapped_key": "base64(48 bytes)" },
   "recovery_slot": { "salt": "base64(32 bytes)", "nonce": "base64(24 bytes)", "wrapped_key": "base64(48 bytes)" },
-  "payload_nonce": "base64(24 bytes)"
+  "payload_nonce": "base64(24 bytes)",
+  "device_slots": [            // optional, omitted when empty; at most 4
+    { "id": "32 lowercase hex chars (128-bit random)", "kind": "windows-hello | fido2",
+      "label": "1–64 chars, no control / spoofing characters", "created_at": 1790000000,
+      "handle": "base64(1–2048 bytes, provider-specific, not secret on its own)",
+      "salt": "base64(32 bytes)", "nonce": "base64(24 bytes)", "wrapped_key": "base64(48 bytes)" }
+  ]
 }
 ```
 
 Validation on load: exact identifiers (`cipher`, `algorithm`), KDF parameters within
 19 MiB–1 GiB, 2–16 passes, 1–8 lanes, memory ≥ 8 KiB × lanes, memory × passes ≤ 4 GiB;
-canonical base64 of exact lengths; 32-hex vault id. Unknown versions or algorithms are
+canonical base64 of exact lengths; 32-hex vault id; device slots: ≤ 4, unique ids, kind
+`[a-z0-9-]{1,32}`, label 1–64 characters without control or visual-spoofing characters, handle
+1–2048 bytes. Unknown versions or algorithms are
 refused ("created by an unsupported version"), never silently loaded.
 
 ## Keys and associated data
@@ -58,11 +66,13 @@ refused ("created by an unsupported version"), never silently loaded.
 |------|-----|-----------------|
 | Password slot (wraps DEK) | `HKDF-SHA256(Argon2id(password, salt), salt=vault_id, info="aegis-vault/v1/kek/password")` | `"aegis-vault/v1/slot/password\0" ‖ vault_id ‖ m‖t‖p (LE u32) ‖ salt` |
 | Recovery slot (wraps DEK) | `HKDF-SHA256(recovery_key, salt=recovery salt, info="aegis-vault/v1/kek/recovery" ‖ vault_id)` | `"aegis-vault/v1/slot/recovery\0" ‖ vault_id ‖ recovery salt` |
+| Device slot (wraps DEK, optional) | `HKDF-SHA256(K, salt=slot salt, info="aegis-vault/v1/kek/device" ‖ vault_id ‖ slot id)`, where K is a random 256-bit key released only by the provider (Windows Hello / FIDO2) from `handle` after its own user verification | `"aegis-vault/v1/slot/device\0" ‖ vault_id ‖ slot id ‖ for each of kind, label, salt, handle: len (LE u32) ‖ bytes` |
 | Payload | `HKDF-SHA256(DEK, salt=vault_id, info="aegis-vault/v1/payload")` | bytes `[0, 14+H)` – magic, version, header length and the exact header |
 
 Consequences: changing *any* header byte breaks payload authentication; slots cannot be
 transplanted between vaults or purposes; KDF parameters cannot be altered without breaking
-the password slot; a fresh payload nonce is generated on every save.
+the password slot; a device slot's kind, label or handle cannot be swapped; a fresh payload
+nonce is generated on every save. Every DEK rotation drops all device slots.
 
 ## Payload plaintext
 

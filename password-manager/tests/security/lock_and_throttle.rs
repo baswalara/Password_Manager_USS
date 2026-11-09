@@ -182,3 +182,29 @@ fn security_settings_cannot_be_weakened_beyond_bounds() {
         assert!(matches!(svc.update_settings(&s), Err(CoreError::Invalid(_))));
     }
 }
+
+/// BUG-022 regression: importing from a backup checks a password too, so it
+/// must be throttled like unlocking (no unthrottled guessing oracle).
+#[test]
+fn backup_import_password_guessing_is_throttled() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let svc = service(dir.path());
+    create(&svc);
+    let backup = out.path().join("b.aegisbackup");
+    svc.export_backup(&backup).unwrap();
+    let mut rate_limited = false;
+    for i in 0..6 {
+        match svc.merge_backup(&backup, &format!("wrong-guess-{i}")) {
+            Err(CoreError::WrongPassword { .. }) => {}
+            Err(CoreError::RateLimited { .. }) => {
+                rate_limited = true;
+                break;
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+    assert!(rate_limited, "backup password guesses were not throttled");
+    // The correct password is refused during the delay, too.
+    assert!(matches!(svc.merge_backup(&backup, STRONG_PW), Err(CoreError::RateLimited { .. })));
+}

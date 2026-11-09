@@ -17,14 +17,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aegis_backup::{parse_csv, MAX_CSV_BYTES};
-use aegis_biometric::{platform_provider, BiometricAvailability};
+use aegis_biometric::BiometricAvailability;
 use aegis_core::CoreError;
 use aegis_crypto::{SecretString, Zeroizing};
 use aegis_ipc::bridge::{EXTENSION_ID, NATIVE_HOST_NAME};
 use aegis_ipc::dto::{
     AppStatus, BiometricDto, BridgeApprovalRequest, CopyResult, CredentialDetail, CredentialInput, CredentialSummary,
-    EventDto, GeneratedDto, ImportOutcome, ImportPreview, RecoveryKeyDto, RevealedSecret, SecretField, SecurityReport,
-    SettingsDto, StrengthDto, UnlockResult,
+    DeviceSlotDto, DeviceUnlockInfo, EventDto, GeneratedDto, ImportOutcome, ImportPreview, RecoveryKeyDto,
+    RevealedSecret, SecretField, SecurityReport, SettingsDto, StrengthDto, UnlockResult,
 };
 use aegis_ipc::{ErrorCode, ErrorDto};
 use aegis_password::{PassphrasePolicy, PasswordPolicy};
@@ -53,8 +53,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + '
     tauri::async_runtime::spawn_blocking(f).await.map_err(|_| ErrorDto::internal())?
 }
 
-fn biometric_dto() -> BiometricDto {
-    match platform_provider().availability() {
+fn biometric_dto(state: &AppState) -> BiometricDto {
+    match state.biometric.availability() {
         BiometricAvailability::Available { provider } => BiometricDto { available: true, reason: provider },
         BiometricAvailability::Unavailable { reason } => BiometricDto { available: false, reason },
     }
@@ -102,7 +102,7 @@ fn today() -> String {
 
 #[tauri::command]
 pub fn app_status(state: State<'_, AppState>) -> AppStatus {
-    state.service.status(biometric_dto(), BridgeServer::supported())
+    state.service.status(biometric_dto(&state), BridgeServer::supported())
 }
 
 #[tauri::command]
@@ -503,23 +503,40 @@ pub struct BridgeInfo {
     host_name: &'static str,
     host_installed: bool,
     process_hardened: bool,
+    keys_memory_locked: bool,
 }
 
-#[tauri::command]
-pub fn bridge_info(state: State<'_, AppState>) -> BridgeInfo {
-    let host_installed = std::env::var_os("HOME").is_some_and(|home| {
+/// Whether the native messaging host is registered for this user.
+fn native_host_registered() -> bool {
+    // Windows: scripts/install-native-host.ps1 writes the manifest here and
+    // points the browsers' registry keys at it.
+    #[cfg(windows)]
+    return std::env::var_os("LOCALAPPDATA").is_some_and(|base| {
+        PathBuf::from(base)
+            .join("AegisVault")
+            .join("NativeMessagingHosts")
+            .join(format!("{NATIVE_HOST_NAME}.json"))
+            .is_file()
+    });
+    #[cfg(not(windows))]
+    std::env::var_os("HOME").is_some_and(|home| {
         let home = PathBuf::from(home);
         ["google-chrome", "chromium", "BraveSoftware/Brave-Browser"].iter().any(|b| {
             home.join(".config").join(b).join("NativeMessagingHosts").join(format!("{NATIVE_HOST_NAME}.json")).is_file()
         })
-    });
+    })
+}
+
+#[tauri::command]
+pub fn bridge_info(state: State<'_, AppState>) -> BridgeInfo {
     BridgeInfo {
         supported: BridgeServer::supported(),
         running: state.bridge.is_running(),
         extension_id: EXTENSION_ID,
         host_name: NATIVE_HOST_NAME,
-        host_installed,
+        host_installed: native_host_registered(),
         process_hardened: platform::is_hardened(),
+        keys_memory_locked: aegis_crypto::memory_locking_active(),
     }
 }
 
@@ -536,4 +553,52 @@ pub fn respond_bridge_request(state: State<'_, AppState>, request_id: String, al
     } else {
         Err(ErrorDto::new(ErrorCode::NotFound, "That request has expired."))
     }
+}
+
+// ------------------------------------------------------------------ device unlock (biometrics / security key)
+
+#[tauri::command]
+pub fn device_unlock_info(state: State<'_, AppState>) -> DeviceUnlockInfo {
+    state.service.device_unlock_info(state.biometric.as_ref())
+}
+
+/// Sets up device unlock. Runs off the UI thread: the platform shows its own
+/// face / fingerprint / PIN prompt.
+#[tauri::command]
+pub async fn add_device_unlock(
+    state: State<'_, AppState>,
+    label: String,
+    current_password: SecretString,
+) -> CmdResult<DeviceSlotDto> {
+    if label.chars().count() > 64 {
+        return Err(CoreError::Invalid("label").into());
+    }
+    state.activity.touch();
+    let svc = Arc::clone(&state.service);
+    let provider = Arc::clone(&state.biometric);
+    blocking(move || core(svc.add_device_unlock(provider.as_ref(), &label, current_password.expose()))).await
+}
+
+#[tauri::command]
+pub fn remove_device_unlock(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    state.activity.touch();
+    core(state.service.remove_device_unlock(&id))
+}
+
+#[tauri::command]
+pub async fn unlock_with_device(state: State<'_, AppState>, id: String) -> CmdResult<UnlockResult> {
+    let svc = Arc::clone(&state.service);
+    let provider = Arc::clone(&state.biometric);
+    let result = blocking(move || core(svc.unlock_with_device(provider.as_ref(), &id))).await?;
+    state.activity.touch();
+    Ok(result)
+}
+
+/// Answer to a security-key PIN prompt (`pin = None` cancels).
+#[tauri::command]
+pub fn respond_device_pin(state: State<'_, AppState>, request_id: String, pin: Option<SecretString>) -> bool {
+    if pin.as_ref().is_some_and(|p| p.expose().len() > 255) {
+        return false;
+    }
+    state.pin_prompts.respond(&request_id, pin)
 }

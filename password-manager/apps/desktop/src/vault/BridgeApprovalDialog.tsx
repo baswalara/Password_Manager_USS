@@ -45,6 +45,9 @@ export function BridgeApprovalDialog({ request, onAnswer }: { request: BridgeApp
           <p className="mt-3 text-xs text-neutral-400">
             Only allow this if you are on <strong className="text-neutral-200">{host}</strong> right now and you opened the extension yourself. Look-alike addresses (for example extra words or letters) are a sign of phishing.
           </p>
+          <p className="mt-3 text-xs text-neutral-400">
+            Your browser may close the extension popup while you answer here. After allowing, click the Aegis Vault button in the browser again – it will then show your logins straight away.
+          </p>
         </div>
       </div>
     </Modal>

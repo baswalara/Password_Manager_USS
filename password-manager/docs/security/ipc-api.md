@@ -1,9 +1,17 @@
 # IPC Command Reference
 
-The webview can call **only** these 39 commands (plus `event.listen`/`unlisten`). Each is
+The webview can call **only** these 44 commands (plus `event.listen`/`unlisten`). Each is
 generated as an `allow-<command>` permission by `src-tauri/build.rs` and granted in
 `src-tauri/capabilities/main.json`; everything else – including every plugin command
 (dialog, opener, filesystem, shell, HTTP…) – is denied by Tauri's access-control layer.
+
+Calls first pass the **isolation hook** (`apps/desktop/isolation/index.js`, Tauri isolation
+pattern): a sandboxed iframe that accepts only the same 44 command names with a plain-object
+argument below a size cap, then encrypts the message (AES-GCM, per-launch key) for the core.
+The core rejects unencrypted messages, so a malicious script in the main UI cannot bypass the
+hook. The three lists (build.rs, capabilities, hook) must be identical –
+`scripts/security-check.sh` fails otherwise. Adding a command means: typed Rust signature,
+entry in all three lists, and a test.
 JavaScript argument names are camelCase versions of the Rust parameter names.
 
 All inputs are typed: structs use `deny_unknown_fields`, enums are closed, strings are
@@ -48,6 +56,11 @@ validated by the core. Errors are `{ code, message, retryAfterMs?, field?, stren
 | `bridge_info` | – | `BridgeInfo` | any | status for the settings page |
 | `pending_bridge_requests` | – | `BridgeApprovalRequest[]` | any | |
 | `respond_bridge_request` | `requestId, allow` | – | unlocked | user's approval decision |
+| `device_unlock_info` | – | `{slots: DeviceSlotDto[], passwordRequiredReason?}` | any | non-secret header data only; says why the master password is required (restart / 72 h / 3 failures) |
+| `add_device_unlock` | `label` (≤ 64 chars), `currentPassword` | `DeviceSlotDto` | unlocked | verifies the current master password (throttled); provider shows its own face / fingerprint / PIN prompt; ≤ 4 slots |
+| `remove_device_unlock` | `id` | – | unlocked | master password keeps working |
+| `unlock_with_device` | `id` | `UnlockResult` | locked | refused after restart, after 72 h, after 3 device failures, and while throttled |
+| `respond_device_pin` | `requestId, pin: string \| null` (≤ 255 bytes) | `bool` | any | answers a pending FIDO2 PIN request; `null` cancels; only the current request id is accepted |
 
 ## Events (Rust → UI)
 
@@ -57,6 +70,7 @@ validated by the core. Errors are `{ code, message, retryAfterMs?, field?, stren
 | `clipboard-cleared` | – | a copied secret was removed from the clipboard |
 | `bridge-request` | `BridgeApprovalRequest` | show the approval dialog |
 | `bridge-request-closed` | `requestId` | the request timed out / was answered |
+| `device-pin-request` | `{requestId, retry, attemptsLeft?}` | a security key needs its PIN (FIDO2 builds only; 60 s timeout) |
 
 ## Browser bridge protocol
 

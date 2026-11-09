@@ -52,6 +52,34 @@ struct GuardState {
     /// Last vault generation successfully opened on this device (rollback hint).
     last_generation: u64,
     last_vault_id: String,
+    /// When the master password (or recovery key) last unlocked the vault.
+    #[serde(default)]
+    last_password_unlock_at: i64,
+    /// Boot of the machine during that unlock (UNIX time of boot, ±tolerance).
+    #[serde(default)]
+    last_password_boot_epoch: i64,
+    /// Failed hardware-key / biometric unlocks since the last password unlock.
+    #[serde(default)]
+    device_failures: u32,
+}
+
+/// Device (biometric / security-key) unlock is allowed only within this time
+/// after a master-password unlock.
+pub const DEVICE_UNLOCK_MAX_AGE: Duration = Duration::from_secs(72 * 3600);
+/// Failed device unlocks after which the master password is required.
+pub const DEVICE_MAX_FAILURES: u32 = 3;
+/// Two boot-time estimates within this many seconds are the same boot.
+const BOOT_EPOCH_TOLERANCE_SECS: i64 = 120;
+
+/// Why a device unlock is refused (the master password is required).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceUnlockDenied {
+    /// No master-password unlock within [`DEVICE_UNLOCK_MAX_AGE`].
+    PasswordRequiredAfterTimeout,
+    /// The computer was restarted since the last master-password unlock.
+    PasswordRequiredAfterRestart,
+    /// [`DEVICE_MAX_FAILURES`] failed device attempts.
+    TooManyFailures,
 }
 
 /// Persistent unlock throttle.
@@ -168,6 +196,43 @@ impl UnlockGuard {
         rollback
     }
 
+    /// Records a master-password (or recovery-key) unlock: starts a new
+    /// window in which device unlock is allowed. `boot_epoch` is the UNIX time
+    /// at which the machine booted (None if unknown).
+    pub fn note_password_unlock(&mut self, boot_epoch: Option<i64>) {
+        self.state.last_password_unlock_at = now_unix();
+        self.state.last_password_boot_epoch = boot_epoch.unwrap_or(0);
+        self.state.device_failures = 0;
+        self.persist();
+    }
+
+    /// Whether a device unlock may be attempted now.
+    pub fn device_unlock_allowed(&self, boot_epoch: Option<i64>) -> Result<(), DeviceUnlockDenied> {
+        if self.state.device_failures >= DEVICE_MAX_FAILURES {
+            return Err(DeviceUnlockDenied::TooManyFailures);
+        }
+        let age = now_unix().saturating_sub(self.state.last_password_unlock_at);
+        let max_age = i64::try_from(DEVICE_UNLOCK_MAX_AGE.as_secs()).unwrap_or(i64::MAX);
+        // A clock set backwards (age < 0) also requires the password.
+        if self.state.last_password_unlock_at == 0 || !(0..=max_age).contains(&age) {
+            return Err(DeviceUnlockDenied::PasswordRequiredAfterTimeout);
+        }
+        if let Some(boot) = boot_epoch {
+            let recorded = self.state.last_password_boot_epoch;
+            if recorded == 0 || (boot - recorded).abs() > BOOT_EPOCH_TOLERANCE_SECS {
+                return Err(DeviceUnlockDenied::PasswordRequiredAfterRestart);
+            }
+        }
+        Ok(())
+    }
+
+    /// Records a failed device unlock; returns the failure count.
+    pub fn record_device_failure(&mut self) -> u32 {
+        self.state.device_failures = self.state.device_failures.saturating_add(1);
+        self.persist();
+        self.state.device_failures
+    }
+
     /// Consecutive failures so far.
     pub fn failures(&self) -> u32 {
         self.state.failures
@@ -268,6 +333,7 @@ mod tests {
             locked_until: future + 40,
             last_generation: 0,
             last_vault_id: String::new(),
+            ..Default::default()
         };
         std::fs::write(&p, serde_json::to_vec(&state).unwrap()).unwrap();
         let g = UnlockGuard::load(&p, true);
@@ -284,6 +350,39 @@ mod tests {
         assert_eq!(g.record_success(), 2);
         assert_eq!(g.failures(), 0);
         assert!(g.check().is_ok());
+    }
+
+    #[test]
+    fn device_unlock_requires_a_recent_password_unlock_in_this_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("guard.json");
+        let mut g = UnlockGuard::load(&p, false);
+        assert_eq!(g.device_unlock_allowed(Some(1000)), Err(DeviceUnlockDenied::PasswordRequiredAfterTimeout));
+        g.note_password_unlock(Some(1000));
+        assert_eq!(g.device_unlock_allowed(Some(1000)), Ok(()));
+        assert_eq!(g.device_unlock_allowed(Some(1060)), Ok(()), "small boot-time jitter is tolerated");
+        assert_eq!(g.device_unlock_allowed(Some(5000)), Err(DeviceUnlockDenied::PasswordRequiredAfterRestart));
+        // Persisted across restarts of the app.
+        let g2 = UnlockGuard::load(&p, true);
+        assert_eq!(g2.device_unlock_allowed(Some(1000)), Ok(()));
+    }
+
+    #[test]
+    fn device_unlock_expires_and_stops_after_three_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("guard.json");
+        let mut g = UnlockGuard::load(&p, false);
+        g.note_password_unlock(None);
+        for _ in 0..DEVICE_MAX_FAILURES {
+            g.record_device_failure();
+        }
+        assert_eq!(g.device_unlock_allowed(None), Err(DeviceUnlockDenied::TooManyFailures));
+        g.note_password_unlock(None);
+        assert_eq!(g.device_unlock_allowed(None), Ok(()), "a password unlock resets the failures");
+        g.state.last_password_unlock_at = now_unix() - 73 * 3600;
+        assert_eq!(g.device_unlock_allowed(None), Err(DeviceUnlockDenied::PasswordRequiredAfterTimeout));
+        g.state.last_password_unlock_at = now_unix() + 3600; // clock moved backwards
+        assert_eq!(g.device_unlock_allowed(None), Err(DeviceUnlockDenied::PasswordRequiredAfterTimeout));
     }
 
     #[test]

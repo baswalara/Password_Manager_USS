@@ -15,6 +15,7 @@ aegis-password.workspace = true
 aegis-totp.workspace = true
 aegis-backup.workspace = true
 aegis-ipc.workspace = true
+aegis-biometric.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
