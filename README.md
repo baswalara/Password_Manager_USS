@@ -89,7 +89,14 @@ The development build is **not** a hardened build. For a VM that other people wi
    same user can copy `vault.enc` and guess offline – Argon2id is then the only defence.
 4. Register the browser bridge for the installed app (`password-manager/scripts/install-native-host.sh`
    with no arguments) and load the extension from `password-manager/apps/extension/dist`.
-5. Run `password-manager/scripts/security-check.sh` on the exact commit you deploy, and fill in the
+5. Harden the machine as root:
+   `sudo bash password-manager/scripts/harden-vm.sh --user <desktop user>` checks everything and
+   changes nothing; add `--apply` to set `kernel.yama.ptrace_scope = 2`, disable core dumps of
+   privileged processes and re-enable Wayland, and `--disable-swap` to turn off unencrypted swap.
+   It also reports a user-writable app binary, a bridge pointing at a source checkout, plaintext
+   CSV exports and debug variables in login scripts. Then open **Settings → How your vault is
+   protected** in the app: it must show no environment warnings.
+6. Run `password-manager/scripts/security-check.sh` on the exact commit you deploy, and fill in the
    release-key fingerprint below before handing out signed builds.
 
 ## Platform support

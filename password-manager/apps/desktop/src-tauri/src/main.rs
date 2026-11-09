@@ -12,6 +12,7 @@
 mod approvals;
 mod bridge_server;
 mod commands;
+mod launch_guard;
 mod monitor;
 mod pin_prompt;
 mod platform;
@@ -124,6 +125,8 @@ fn witness_path(app: &tauri::App) -> Option<std::path::PathBuf> {
 }
 
 fn main() {
+    // Before anything else: drop injected code paths / refuse tracing (release, Unix).
+    launch_guard::enforce();
     platform::harden_process();
     std::panic::set_hook(Box::new(|_| {
         // Never print panic payloads: they could contain data from the vault.

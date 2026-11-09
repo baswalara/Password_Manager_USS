@@ -221,6 +221,8 @@ export interface BridgeApprovalRequest {
 }
 
 export interface BridgeInfo {
+  /** Weaknesses of this computer's setup that the app cannot fix itself. */
+  environmentWarnings: string[];
   supported: boolean;
   running: boolean;
   extensionId: string;

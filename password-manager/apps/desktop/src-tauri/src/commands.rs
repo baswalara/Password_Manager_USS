@@ -570,6 +570,8 @@ pub struct BridgeInfo {
     host_installed: bool,
     process_hardened: bool,
     keys_memory_locked: bool,
+    /// Weaknesses of this computer's setup the app cannot fix (BUG-042).
+    environment_warnings: Vec<String>,
 }
 
 /// Whether the native messaging host is registered for this user.
@@ -603,6 +605,7 @@ pub fn bridge_info(state: State<'_, AppState>) -> BridgeInfo {
         host_installed: native_host_registered(),
         process_hardened: platform::is_hardened(),
         keys_memory_locked: aegis_crypto::memory_locking_active(),
+        environment_warnings: crate::launch_guard::environment_warnings(),
     }
 }
 

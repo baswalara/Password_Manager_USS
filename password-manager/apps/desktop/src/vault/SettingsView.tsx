@@ -174,6 +174,16 @@ export function SettingsView({ settings, onSettings, onRecoveryKey }: { settings
             {bridge?.keysMemoryLocked ? <span className="text-emerald-300">active</span> : <span className="text-neutral-300">not available (system limit)</span>}
           </li>
         </ul>
+        {bridge && bridge.environmentWarnings.length > 0 ? (
+          <div className="mt-4 space-y-2">
+            <p className="text-sm font-medium text-amber-300">This computer weakens some of these protections:</p>
+            {bridge.environmentWarnings.map((w) => (
+              <Banner key={w} kind="warning">
+                {w}
+              </Banner>
+            ))}
+          </div>
+        ) : null}
       </Card>
 
       {dialog === 'password' ? <ChangePasswordDialog onClose={() => setDialog(null)} onDone={onRecoveryKey} /> : null}

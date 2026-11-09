@@ -3,6 +3,25 @@
 A strong design states precisely what it does **not** protect against. These are deliberate,
 documented limits – not oversights.
 
+## Triage: what a same-user tester can actually exploit (Nov 2026)
+
+Assumed attacker: a peer tester logged in as the **same desktop user** on a Linux machine running
+the **release** build, *without* root and without the master password.
+
+| Limitation | Exploitable by that tester? | What we did |
+|---|---|---|
+| Launching the app with injected code (`LD_PRELOAD`, `GTK_MODULES`, GIO/GStreamer module paths, WebKit inspector variables) or under `gdb`/`strace` | **Yes** (without our changes) | **Fixed in the app (BUG-041):** release builds strip these variables and restart themselves cleanly, and refuse to run while traced. Limit: a library written specifically against this check runs before `main` and can still interfere |
+| Debugger attaching to the running app or its WebKit process | Only if `ptrace_scope = 0` | Rust process is non-dumpable; `scripts/harden-vm.sh --apply` sets `ptrace_scope = 2`; Settings warns when unrestricted (BUG-042/043) |
+| Keystroke, screen and clipboard snooping | **Yes on X11**, largely no on Wayland | Settings warns on X11; the VM script re-enables Wayland in GDM (BUG-042/043) |
+| Auto-lock relying on window activity on non-GNOME desktops | Only by script *inside* the webview – not reachable in release builds (CSP, no devtools) | Settings warns when no OS idle time is available; VM checklist requires GNOME |
+| Replacing a user-writable app binary (running from a source checkout) | **Yes** | VM script checks that `/usr/bin/aegis-vault` and the bridge host are root-owned and the bridge points at them |
+| Plaintext CSV exports left in the home folder | **Yes** | VM script lists them; the app offers deletion after import |
+| Decrypted data in swap / hibernation file, leftovers in freed memory | No – needs root | Settings warns about unencrypted swap; `--disable-swap` option in the VM script |
+| Offline guessing of a copied `vault.enc` | Yes, at Argon2id cost | Not fixable in software – use a strong master password (≥ 4 random words) |
+| Rewriting the attempt counter *and* its mirror; rolling back vault + witness together | Yes, but gives nothing offline guessing doesn't | Not fixable without trusted storage (no TPM on a VM) |
+| Bridge requests from a host process the tester starts | Only while the vault is unlocked, and every password needs a click in the desktop window (BUG-026) | – |
+| Windows Hello / FIDO2 static secret, Windows process ACL, macOS gaps | Not applicable to the Linux VM build | – |
+
 ## Memory and the operating system
 
 * **A compromised OS, root, kernel malware or a hardware keylogger** can read the master
@@ -10,6 +29,9 @@ documented limits – not oversights.
 * **The webview process is not hardened.** `PR_SET_DUMPABLE=0` protects the Rust process,
   but the master password is typed into WebKit's separate web process, and revealed values are
   JavaScript strings there until garbage-collected. JavaScript strings cannot be zeroized.
+  Since BUG-041 that process can no longer be started with injected libraries, and with
+  `kernel.yama.ptrace_scope ≥ 1` (Ubuntu default; 2 via `scripts/harden-vm.sh`) other programs of
+  the user cannot attach to it. Settings warns when this is not the case.
 * **Zeroization is best effort.** Keys and plaintext buffers are wiped on drop, but the JSON
   (de)serialiser and the allocator may leave copies in freed memory.
 * **Only keys are memory-locked.** The DEK and wrapping keys live in an `mlock`ed pool, but the
@@ -20,7 +42,9 @@ documented limits – not oversights.
 * **Clipboard.** Any program running as you can read the clipboard while a secret is on it.
   Clipboard managers that ignore the `x-kde-passwordManagerHint` / Windows exclusion flags may
   keep a copy that Aegis Vault cannot recall.
-* **Screen capture protection** (`content_protected`) works only on Windows and macOS.
+* **Screen capture protection** (`content_protected`) works only on Windows and macOS. On
+  Linux, Wayland itself stops other programs from capturing the window or reading keystrokes;
+  X11 does not, so Settings shows a warning there (BUG-042).
 * **Windows process ACL is not a hard boundary.** The process owner can re-grant itself
   access (`WRITE_DAC` is implied for owners), and administrators/SYSTEM can always read the
   process. It stops casual memory scraping (`OpenProcess(PROCESS_VM_READ)`) by other programs
