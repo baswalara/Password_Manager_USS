@@ -29,6 +29,21 @@ fn hostile_credential_fields_are_rejected() {
         ("bad totp", CredentialInput { totp: Some(SecretString::from("otpauth://hotp/x?secret=AAAA")), ..base() }),
         ("too many tags", CredentialInput { tags: (0..50).map(|i| format!("t{i}")).collect(), ..base() }),
         ("bell in notes", CredentialInput { notes: Some(SecretString::from("x\u{7}")), ..base() }),
+        // BUG-033: invisible format characters the first filter missed.
+        ("right-to-left mark", CredentialInput { title: "Pay\u{200f}Pal".into(), ..base() }),
+        ("left-to-right mark", CredentialInput { username: "admin\u{200e}".into(), ..base() }),
+        ("zero-width joiner", CredentialInput { title: "Pay\u{200d}Pal".into(), ..base() }),
+        ("soft hyphen", CredentialInput { title: "Pay\u{ad}Pal".into(), ..base() }),
+        ("word joiner tag", CredentialInput { tags: vec!["work\u{2060}".into()], ..base() }),
+        (
+            "rlm in totp issuer",
+            CredentialInput {
+                totp: Some(SecretString::from(
+                    "otpauth://totp/Bank%E2%80%8F:me?secret=JBSWY3DPEHPK3PXP&issuer=Bank%E2%80%8F",
+                )),
+                ..base()
+            },
+        ),
     ];
     for (name, c) in cases {
         let r = svc.add(c);

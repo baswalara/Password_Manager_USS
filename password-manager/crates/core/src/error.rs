@@ -65,6 +65,8 @@ pub enum CoreError {
     BiometricRejected,
     /// No biometric / security-key provider on this computer.
     BiometricUnavailable,
+    /// The change weakens protection and needs the current master password.
+    PasswordRequired,
     /// Internal error.
     Internal,
 }
@@ -204,6 +206,11 @@ impl From<CoreError> for ErrorDto {
             }
             CoreError::BiometricUnavailable => {
                 ErrorDto::new(C::NotSupported, "Biometric unlock is not available on this computer.")
+            }
+            CoreError::PasswordRequired => {
+                let mut d = ErrorDto::new(C::PasswordRequired, "Enter your master password to confirm this change.");
+                d.field = Some("master_password".to_owned());
+                d
             }
             CoreError::Internal => ErrorDto::internal(),
         }

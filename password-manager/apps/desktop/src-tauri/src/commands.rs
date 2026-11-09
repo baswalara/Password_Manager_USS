@@ -209,6 +209,11 @@ pub fn copy_secret(
 /// same secure path: history-excluded and auto-cleared.
 #[tauri::command]
 pub fn copy_generated(app: AppHandle, state: State<'_, AppState>, value: SecretString) -> CmdResult<CopyResult> {
+    // The generator lives inside the unlocked vault; while locked the webview
+    // has no reason to write to the clipboard (BUG-039).
+    if !state.service.is_unlocked() {
+        return Err(ErrorDto::locked());
+    }
     if value.is_empty() || value.expose().len() > 4096 || value.expose().chars().any(char::is_control) {
         return Err(CoreError::Invalid("value").into());
     }
@@ -254,10 +259,21 @@ pub fn get_settings(state: State<'_, AppState>) -> CmdResult<SettingsDto> {
     core(state.service.settings())
 }
 
+/// Changes that weaken protection need `current_password` (the core answers
+/// `password_required` otherwise). Runs off the UI thread because it may
+/// run the key derivation.
 #[tauri::command]
-pub fn update_settings(app: AppHandle, state: State<'_, AppState>, settings: SettingsDto) -> CmdResult<SettingsDto> {
+pub async fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: SettingsDto,
+    current_password: Option<SecretString>,
+) -> CmdResult<SettingsDto> {
     state.activity.touch();
-    let updated = core(state.service.update_settings(&settings))?;
+    let svc = Arc::clone(&state.service);
+    let updated =
+        blocking(move || core(svc.update_settings(&settings, current_password.as_ref().map(SecretString::expose))))
+            .await?;
     if updated.extension_bridge_enabled {
         state.bridge.ensure_running(&app);
     } else {
@@ -471,25 +487,75 @@ pub fn import_csv_cancel(state: State<'_, AppState>) {
 #[tauri::command]
 pub fn delete_imported_csv(state: State<'_, AppState>) -> CmdResult<()> {
     use std::io::Write;
+    if !state.service.is_unlocked() {
+        return Err(ErrorDto::locked());
+    }
     let path = lock(&state.imported_csv).take().ok_or_else(cancelled)?;
     let meta = std::fs::symlink_metadata(&path).map_err(|_| ErrorDto::from(CoreError::Io))?;
     let is_csv = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv"));
     if !meta.is_file() || !is_csv {
         return Err(CoreError::Invalid("file").into());
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&path) {
-        let zeros = vec![0u8; 64 * 1024];
-        let mut remaining = meta.len();
-        while remaining > 0 {
-            let n = remaining.min(zeros.len() as u64) as usize;
-            if f.write_all(&zeros[..n]).is_err() {
-                break;
-            }
-            remaining -= n as u64;
-        }
-        let _ = f.sync_all();
+    // BUG-034: open without following a symlink and make sure it is still
+    // the file checked above, so a file swapped in meanwhile (e.g. a link to
+    // another document) is never overwritten.
+    let mut f = open_regular_file_no_follow(&path).map_err(|_| ErrorDto::from(CoreError::Invalid("file")))?;
+    let opened = f.metadata().map_err(|_| ErrorDto::from(CoreError::Io))?;
+    if !opened.is_file() || !same_file(&meta, &opened) {
+        return Err(CoreError::Invalid("file").into());
     }
+    let zeros = vec![0u8; 64 * 1024];
+    let mut remaining = opened.len();
+    while remaining > 0 {
+        let n = usize::try_from(remaining.min(zeros.len() as u64)).unwrap_or(zeros.len());
+        if f.write_all(&zeros[..n]).is_err() {
+            break;
+        }
+        remaining -= n as u64;
+    }
+    let _ = f.sync_all();
+    drop(f);
     std::fs::remove_file(&path).map_err(|_| ErrorDto::from(CoreError::Io))
+}
+
+/// Opens `path` for writing without following a symbolic link (or other
+/// reparse point) in its last component.
+fn open_regular_file_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+/// True if both metadata describe the same regular file.
+#[cfg(unix)]
+fn same_file(checked: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    checked.dev() == opened.dev() && checked.ino() == opened.ino()
+}
+
+#[cfg(windows)]
+fn same_file(checked: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    opened.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        && checked.len() == opened.len()
+        && checked.creation_time() == opened.creation_time()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_file(_checked: &std::fs::Metadata, _opened: &std::fs::Metadata) -> bool {
+    false
 }
 
 // ------------------------------------------------------------------ browser bridge
@@ -579,10 +645,16 @@ pub async fn add_device_unlock(
     blocking(move || core(svc.add_device_unlock(provider.as_ref(), &label, current_password.expose()))).await
 }
 
+/// Removing a device unlock needs the current master password (BUG-031).
 #[tauri::command]
-pub fn remove_device_unlock(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+pub async fn remove_device_unlock(
+    state: State<'_, AppState>,
+    id: String,
+    current_password: SecretString,
+) -> CmdResult<()> {
     state.activity.touch();
-    core(state.service.remove_device_unlock(&id))
+    let svc = Arc::clone(&state.service);
+    blocking(move || core(svc.remove_device_unlock(&id, current_password.expose()))).await
 }
 
 #[tauri::command]

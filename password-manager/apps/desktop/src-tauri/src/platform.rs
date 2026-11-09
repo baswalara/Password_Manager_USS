@@ -161,6 +161,14 @@ pub fn peer_credentials(fd: std::os::fd::RawFd) -> Option<(i32, u32)> {
     (rc == 0).then_some((cred.pid, cred.uid))
 }
 
+/// Resolves a system tool by absolute path only. `$PATH` is never searched:
+/// a directory put in front of it could otherwise supply a fake `loginctl`
+/// that always answers "not locked" (BUG-035).
+#[cfg(unix)]
+fn system_tool(name: &str) -> Option<std::path::PathBuf> {
+    ["/usr/bin", "/bin", "/usr/sbin"].iter().map(|dir| std::path::Path::new(dir).join(name)).find(|p| p.is_file())
+}
+
 /// Runs a small system query with a hard timeout (a hung D-Bus or tool must
 /// never stall the auto-lock monitor) and returns its first bytes of output.
 #[cfg(unix)]
@@ -169,7 +177,7 @@ fn query(program: &str, args: &[&str]) -> Option<String> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    let mut child = Command::new(program)
+    let mut child = Command::new(system_tool(program)?)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

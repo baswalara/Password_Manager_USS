@@ -9,7 +9,9 @@
 //! * The counter is persisted, so restarting the app does not reset it.
 //! * **Fail closed:** if a vault exists but the counter file is missing or
 //!   corrupt (e.g. deleted to reset the counter), a penalty of
-//!   [`TAMPER_PENALTY_FAILURES`] failures is applied instead of starting at 0.
+//!   [`TAMPER_PENALTY_FAILURES`] failures – the *maximum* delay – is applied
+//!   instead of starting at 0, so deleting the file never shortens a wait
+//!   (BUG-027). The core also mirrors the counter outside the vault folder.
 //! * **Clock changes:** inside a running process the wait is measured with the
 //!   monotonic clock, which ignores wall-clock changes. Across restarts, a wall
 //!   clock that moved *backwards* re-imposes the full delay.
@@ -27,8 +29,9 @@ use serde::{Deserialize, Serialize};
 pub const FREE_ATTEMPTS: u32 = 3;
 /// Maximum delay between attempts (15 minutes).
 pub const MAX_DELAY_SECS: u64 = 15 * 60;
-/// Failures assumed when the counter file was deleted or corrupted.
-pub const TAMPER_PENALTY_FAILURES: u32 = 5;
+/// Failures assumed when the counter file was deleted or corrupted: the
+/// smallest count whose delay is [`MAX_DELAY_SECS`] (5 s · 2^8 > 15 min).
+pub const TAMPER_PENALTY_FAILURES: u32 = FREE_ATTEMPTS + 8;
 
 const MAX_GUARD_FILE: usize = 4096;
 
@@ -206,24 +209,29 @@ impl UnlockGuard {
         self.persist();
     }
 
-    /// Whether a device unlock may be attempted now.
+    /// Whether a device unlock may be attempted now. This uses the guard
+    /// file, which an attacker with file access can edit; the core therefore
+    /// re-checks the time rules with [`password_unlock_is_recent`] against the
+    /// authenticated record inside the vault after decrypting it (BUG-028).
     pub fn device_unlock_allowed(&self, boot_epoch: Option<i64>) -> Result<(), DeviceUnlockDenied> {
         if self.state.device_failures >= DEVICE_MAX_FAILURES {
             return Err(DeviceUnlockDenied::TooManyFailures);
         }
-        let age = now_unix().saturating_sub(self.state.last_password_unlock_at);
-        let max_age = i64::try_from(DEVICE_UNLOCK_MAX_AGE.as_secs()).unwrap_or(i64::MAX);
-        // A clock set backwards (age < 0) also requires the password.
-        if self.state.last_password_unlock_at == 0 || !(0..=max_age).contains(&age) {
-            return Err(DeviceUnlockDenied::PasswordRequiredAfterTimeout);
+        password_unlock_is_recent(self.state.last_password_unlock_at, self.state.last_password_boot_epoch, boot_epoch)
+    }
+
+    /// Raises the failure count to at least `failures` (e.g. from the copy
+    /// kept outside the vault folder) and applies the full delay for it.
+    pub fn raise_failures(&mut self, failures: u32) {
+        if failures <= self.state.failures {
+            return;
         }
-        if let Some(boot) = boot_epoch {
-            let recorded = self.state.last_password_boot_epoch;
-            if recorded == 0 || (boot - recorded).abs() > BOOT_EPOCH_TOLERANCE_SECS {
-                return Err(DeviceUnlockDenied::PasswordRequiredAfterRestart);
-            }
-        }
-        Ok(())
+        self.state.failures = failures;
+        let now = now_unix();
+        self.state.last_failure_at = now;
+        self.state.locked_until = now + delay_secs(failures);
+        self.not_before = self.not_before.max(Instant::now() + delay_for(failures));
+        self.persist();
     }
 
     /// Records a failed device unlock; returns the failure count.
@@ -260,9 +268,56 @@ fn delay_secs(failures: u32) -> i64 {
     i64::try_from(delay_for(failures).as_secs()).unwrap_or(i64::MAX)
 }
 
+/// Device-unlock time rules: the master password (or recovery key) must have
+/// unlocked the vault within [`DEVICE_UNLOCK_MAX_AGE`] and during the current
+/// boot of the computer. `unlocked_at` / `unlock_boot_epoch` describe that
+/// last password unlock (0 = never / unknown); `boot_epoch` is the current
+/// boot time if known.
+pub fn password_unlock_is_recent(
+    unlocked_at: i64,
+    unlock_boot_epoch: i64,
+    boot_epoch: Option<i64>,
+) -> Result<(), DeviceUnlockDenied> {
+    let age = now_unix().saturating_sub(unlocked_at);
+    let max_age = i64::try_from(DEVICE_UNLOCK_MAX_AGE.as_secs()).unwrap_or(i64::MAX);
+    // A clock set backwards (age < 0) also requires the password.
+    if unlocked_at == 0 || !(0..=max_age).contains(&age) {
+        return Err(DeviceUnlockDenied::PasswordRequiredAfterTimeout);
+    }
+    if let Some(boot) = boot_epoch {
+        if unlock_boot_epoch == 0 || (boot - unlock_boot_epoch).abs() > BOOT_EPOCH_TOLERANCE_SECS {
+            return Err(DeviceUnlockDenied::PasswordRequiredAfterRestart);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn password_unlock_record_rules() {
+        let now = now_unix();
+        assert!(password_unlock_is_recent(now - 60, 1000, Some(1000)).is_ok());
+        assert!(password_unlock_is_recent(now - 60, 1000, None).is_ok());
+        assert_eq!(
+            password_unlock_is_recent(0, 1000, Some(1000)),
+            Err(DeviceUnlockDenied::PasswordRequiredAfterTimeout)
+        );
+        assert_eq!(
+            password_unlock_is_recent(now - 73 * 3600, 1000, Some(1000)),
+            Err(DeviceUnlockDenied::PasswordRequiredAfterTimeout)
+        );
+        assert_eq!(
+            password_unlock_is_recent(now - 60, 1000, Some(9000)),
+            Err(DeviceUnlockDenied::PasswordRequiredAfterRestart)
+        );
+        assert_eq!(
+            password_unlock_is_recent(now - 60, 0, Some(9000)),
+            Err(DeviceUnlockDenied::PasswordRequiredAfterRestart)
+        );
+    }
 
     #[test]
     fn delay_schedule() {
@@ -301,6 +356,35 @@ mod tests {
         assert!(g2.tamper_detected());
         assert!(g2.failures() >= TAMPER_PENALTY_FAILURES);
         assert!(g2.check().is_err());
+    }
+
+    /// BUG-027: deleting the counter after many failures must not *shorten*
+    /// the wait – the penalty is the maximum delay.
+    #[test]
+    fn deleting_the_counter_never_shortens_the_delay() {
+        assert_eq!(delay_for(TAMPER_PENALTY_FAILURES), Duration::from_secs(MAX_DELAY_SECS));
+        assert!(delay_for(TAMPER_PENALTY_FAILURES - 1) < Duration::from_secs(MAX_DELAY_SECS));
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("guard.json");
+        let mut g = UnlockGuard::load(&p, true);
+        g.reset_for_new_vault("v", 1);
+        for _ in 0..20 {
+            g.record_failure();
+        }
+        std::fs::remove_file(&p).unwrap();
+        let g2 = UnlockGuard::load(&p, true);
+        assert!(g2.remaining() > Duration::from_secs(MAX_DELAY_SECS - 5), "{:?}", g2.remaining());
+    }
+
+    #[test]
+    fn raising_failures_applies_the_full_delay() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = UnlockGuard::load(dir.path().join("guard.json"), false);
+        g.raise_failures(6);
+        assert_eq!(g.failures(), 6);
+        assert!(g.remaining() > Duration::from_secs(35));
+        g.raise_failures(2); // never lowers
+        assert_eq!(g.failures(), 6);
     }
 
     #[test]

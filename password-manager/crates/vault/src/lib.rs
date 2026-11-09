@@ -16,7 +16,9 @@ pub mod validate;
 
 pub use error::VaultError;
 pub use format::{ParsedVault, RecoverySecret, VaultKeySlots, RECOVERY_SECRET_LEN};
-pub use model::{Credential, EventKind, PasswordHistoryEntry, SecurityEvent, Settings, VaultData};
+pub use model::{
+    Credential, EventKind, PasswordHistoryEntry, PasswordUnlockRecord, SecurityEvent, Settings, VaultData,
+};
 pub use storage::{InstanceLock, VaultStore};
 
 /// Current UNIX time in seconds (0 if the clock is before 1970).

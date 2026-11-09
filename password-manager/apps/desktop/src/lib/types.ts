@@ -21,6 +21,7 @@ export type ErrorCode =
   | 'recovery_key_invalid'
   | 'limit_reached'
   | 'not_supported'
+  | 'password_required'
   | 'internal';
 
 export interface StrengthDto {

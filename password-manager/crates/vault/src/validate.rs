@@ -27,13 +27,57 @@ fn has_control(s: &str) -> bool {
 
 /// Invisible formatting characters that can visually spoof displayed text
 /// ("Trojan Source"-style attacks): bidi embeddings/overrides/isolates,
-/// zero-width space, line/paragraph separators and the BOM. Rejected in every
-/// field that is *displayed* as an identifier (title, username, URL, tags).
+/// zero-width space, line/paragraph separators and the BOM.
+///
+/// This is the original (BUG-009) set and is what *stored* data is checked
+/// against, so vaults written by earlier versions keep opening. New input is
+/// checked against the complete set in [`is_format_char`] (BUG-033).
 pub fn is_spoofing_char(c: char) -> bool {
     matches!(
         c,
         '\u{200B}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
+}
+
+/// Every Unicode *format* character (general category Cf, Unicode 16) plus
+/// the line/paragraph separators: invisible characters that change how
+/// neighbouring text is displayed – bidi marks (LRM/RLM/ALM), joiners,
+/// soft hyphen, word joiner, invisible operators, tag characters …
+pub fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+/// Strict check for *new* displayed text (titles, usernames, tags, labels):
+/// no control characters and no invisible format characters (BUG-033).
+pub fn display_text(s: &str, field: &'static str) -> Result<(), VaultError> {
+    if s.chars().any(|c| c.is_control() || is_format_char(c)) {
+        Err(VaultError::Invalid(field))
+    } else {
+        Ok(())
+    }
 }
 
 fn has_unsafe_display_chars(s: &str) -> bool {
@@ -135,7 +179,8 @@ pub fn normalize_url(input: &str) -> Result<String, VaultError> {
         return Ok(String::new());
     }
     check_len(s, MAX_URL, "URL")?;
-    if has_unsafe_display_chars(s) || s.chars().any(char::is_whitespace) {
+    // Stored URLs are normalised ASCII, so the strict set is safe here too.
+    if s.chars().any(|c| c.is_control() || is_format_char(c) || c.is_whitespace()) {
         return Err(VaultError::Invalid("URL"));
     }
     let candidate = if s.contains("://") { s.to_owned() } else { format!("https://{s}") };
@@ -193,6 +238,33 @@ mod tests {
             "\u{05e9}\u{05dc}\u{05d5}\u{05dd} \u{0645}\u{0631}\u{062d}\u{0628}\u{0627} \u{4f60}\u{597d} \u{1f510}"
         )
         .is_ok());
+    }
+
+    /// BUG-033: the original filter missed LRM/RLM, joiners, soft hyphen,
+    /// word joiner, Arabic letter mark, Mongolian vowel separator, tags …
+    #[test]
+    fn new_display_text_rejects_every_invisible_format_char() {
+        for c in [
+            '\u{200E}',
+            '\u{200F}',
+            '\u{200C}',
+            '\u{200D}',
+            '\u{00AD}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{061C}',
+            '\u{180E}',
+            '\u{E0041}',
+            '\u{202E}',
+            '\u{2067}',
+            '\u{FEFF}',
+        ] {
+            assert!(display_text(&format!("pay{c}pal"), "title").is_err(), "U+{:04X} accepted", u32::from(c));
+            assert!(normalize_url(&format!("https://exa{c}mple.com/")).is_err(), "U+{:04X} in URL", u32::from(c));
+        }
+        assert!(display_text("PayPal – Konto ✓ 日本語", "title").is_ok());
+        // Stored data written by older versions still validates (compatibility).
+        assert!(title("legacy\u{200E}title").is_ok());
     }
 
     #[test]

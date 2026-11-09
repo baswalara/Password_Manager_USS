@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { DownloadIcon, FingerprintIcon, GlobeIcon, KeyIcon, LockIcon, ShieldIcon, UploadIcon } from '../components/icons';
 import { StrengthMeter } from '../components/StrengthMeter';
 import { Banner, Modal, PasswordField, SelectField, Spinner, TextField, Toggle, useToast } from '../components/ui';
-import { api, errorMessage } from '../lib/api';
+import { ApiError, api, errorMessage } from '../lib/api';
 import type { AppStatus, BridgeInfo, DeviceSlotDto, SettingsDto } from '../lib/types';
 import { ImportCsvDialog } from './ImportCsvDialog';
 
@@ -30,20 +30,31 @@ export function SettingsView({ settings, onSettings, onRecoveryKey }: { settings
   const [bridge, setBridge] = useState<BridgeInfo | null>(null);
   const [dialog, setDialog] = useState<'password' | 'recovery' | 'csv' | 'merge' | null>(null);
   const [exporting, setExporting] = useState(false);
+  /** A protection-weakening change waiting for the master password. */
+  const [needsPassword, setNeedsPassword] = useState<SettingsDto | null>(null);
 
   useEffect(() => {
     api.status().then(setStatus).catch(() => undefined);
     api.bridgeInfo().then(setBridge).catch(() => undefined);
   }, []);
 
+  async function apply(next: SettingsDto, currentPassword: string | null) {
+    const updated = await api.updateSettings(next, currentPassword);
+    onSettings(updated);
+    api.bridgeInfo().then(setBridge).catch(() => undefined);
+  }
+
   async function save(patch: Partial<SettingsDto>) {
     if (!settings) return;
+    const next = { ...settings, ...patch };
     try {
-      const updated = await api.updateSettings({ ...settings, ...patch });
-      onSettings(updated);
-      api.bridgeInfo().then(setBridge).catch(() => undefined);
+      await apply(next, null);
     } catch (e) {
-      toast(errorMessage(e), 'error');
+      if (e instanceof ApiError && e.dto.code === 'password_required') {
+        setNeedsPassword(next);
+      } else {
+        toast(errorMessage(e), 'error');
+      }
     }
   }
 
@@ -169,7 +180,77 @@ export function SettingsView({ settings, onSettings, onRecoveryKey }: { settings
       {dialog === 'recovery' ? <NewRecoveryKeyDialog onClose={() => setDialog(null)} onDone={onRecoveryKey} /> : null}
       {dialog === 'csv' ? <ImportCsvDialog onClose={() => setDialog(null)} /> : null}
       {dialog === 'merge' ? <MergeBackupDialog onClose={() => setDialog(null)} /> : null}
+      {needsPassword ? (
+        <ConfirmPasswordDialog
+          title="Confirm this change"
+          description="This change makes your vault easier to reach for someone at this computer (for example a longer auto-lock time or browser access). Enter your master password to confirm."
+          confirmLabel="Save change"
+          onClose={() => setNeedsPassword(null)}
+          onConfirm={async (password) => {
+            await apply(needsPassword, password);
+            setNeedsPassword(null);
+            toast('Settings saved', 'success');
+          }}
+        />
+      ) : null}
     </div>
+  );
+}
+
+/** Asks for the master password before a security-relevant action. */
+function ConfirmPasswordDialog({
+  title,
+  description,
+  confirmLabel,
+  onClose,
+  onConfirm,
+}: {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  onClose: () => void;
+  onConfirm: (password: string) => Promise<void>;
+}) {
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    if (busy || !password) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm(password);
+      setPassword('');
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={title}
+      onClose={onClose}
+      dismissable={!busy}
+      footer={
+        <>
+          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy || !password}>
+            {busy ? <Spinner /> : null} {confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-neutral-300">{description}</p>
+        <PasswordField label="Master password" value={password} onChange={setPassword} autoFocus onEnter={() => void submit()} />
+        {error ? <Banner kind="error">{error}</Banner> : null}
+      </div>
+    </Modal>
   );
 }
 
@@ -329,6 +410,7 @@ function DeviceUnlockSection({ provider }: { provider: string }) {
   const toast = useToast();
   const [slots, setSlots] = useState<DeviceSlotDto[]>([]);
   const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<DeviceSlotDto | null>(null);
   const reload = useCallback(() => {
     api
       .deviceUnlockInfo()
@@ -337,14 +419,11 @@ function DeviceUnlockSection({ provider }: { provider: string }) {
   }, []);
   useEffect(reload, [reload]);
 
-  async function remove(slot: DeviceSlotDto) {
-    try {
-      await api.removeDeviceUnlock(slot.id);
-      toast(`${slot.label} removed`, 'success');
-      reload();
-    } catch (e) {
-      toast(errorMessage(e), 'error');
-    }
+  async function remove(slot: DeviceSlotDto, password: string) {
+    await api.removeDeviceUnlock(slot.id, password);
+    setRemoving(null);
+    toast(`${slot.label} removed`, 'success');
+    reload();
   }
 
   return (
@@ -359,7 +438,7 @@ function DeviceUnlockSection({ provider }: { provider: string }) {
             <li key={s.id} className="flex items-center gap-3 px-3 py-2">
               <FingerprintIcon className="h-4 w-4 text-accent-300" />
               <span className="flex-1">{s.label}</span>
-              <button type="button" className="btn-ghost px-2 py-1 text-xs text-red-300" onClick={() => void remove(s)}>
+              <button type="button" className="btn-ghost px-2 py-1 text-xs text-red-300" onClick={() => setRemoving(s)}>
                 Remove
               </button>
             </li>
@@ -375,6 +454,15 @@ function DeviceUnlockSection({ provider }: { provider: string }) {
         Your master password is still required after every restart, at least every 72 hours, and after 3 failed attempts.
         Changing the master password or recovery key removes biometric unlock.
       </p>
+      {removing ? (
+        <ConfirmPasswordDialog
+          title={`Remove ${removing.label}`}
+          description="After removing it, this device can no longer unlock the vault. Enter your master password to confirm."
+          confirmLabel="Remove"
+          onClose={() => setRemoving(null)}
+          onConfirm={(password) => remove(removing, password)}
+        />
+      ) : null}
       {adding ? (
         <AddDeviceDialog
           provider={provider}

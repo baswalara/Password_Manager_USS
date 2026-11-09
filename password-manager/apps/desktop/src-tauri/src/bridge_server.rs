@@ -11,12 +11,17 @@
 //! 1. same OS user (Linux: kernel `SO_PEERCRED`; Windows: the pipe ACL);
 //! 2. the peer executable must be our own `aegis-native-host` binary next to
 //!    this app (Linux: `/proc/<pid>/exe`; Windows: the pipe client's process
-//!    image), so scripts cannot talk to the bridge directly;
+//!    image). This stops casual scripts, but it is **not** a boundary against
+//!    malware running as the same user: such code can load itself into a
+//!    host process it starts (`LD_PRELOAD`, `ptrace`, DLL injection) and the
+//!    path still matches (BUG-040, see known-limitations.md). The real
+//!    protection is the user's approval in step 5;
 //! 3. a global rate limit and a connection cap;
 //! 4. strict request parsing (closed enum, `deny_unknown_fields`, size cap,
 //!    5 s to deliver the request);
-//! 5. for anything that reveals data: an explicit per-site approval by the
-//!    user in the desktop window, valid until the vault locks;
+//! 5. explicit approval by the user in the desktop window, valid until the
+//!    vault locks: per site to list its logins and copy usernames, and
+//!    separately **per login** to copy its password or 2FA code (BUG-026);
 //! 6. exact origin matching of the requested credential.
 //!
 //! Secrets are never written to the bridge: copy requests are fulfilled by
@@ -231,6 +236,24 @@ mod common {
         state.service.bridge_approve(origin).map_err(map_err)
     }
 
+    /// Per-login approval for copying a password or 2FA code.
+    fn ensure_secret_approved(
+        app: &AppHandle,
+        state: &AppState,
+        origin: &Origin,
+        id: &str,
+        action: &str,
+        title: String,
+    ) -> Result<(), BridgeErrorCode> {
+        if state.service.bridge_secret_is_approved(origin, id).map_err(map_err)? {
+            return Ok(());
+        }
+        if !state.approvals.request(app, origin.serialize(), action, Some(title)) {
+            return Err(BridgeErrorCode::Denied);
+        }
+        state.service.bridge_approve_secret(origin, id).map_err(map_err)
+    }
+
     fn dispatch(app: &AppHandle, request: ExtensionRequest) -> BridgeResponse {
         let state = app.state::<AppState>();
         let result = (|| -> Result<BridgeResult, BridgeErrorCode> {
@@ -253,12 +276,15 @@ mod common {
                 ExtensionRequest::CopyField { origin, id, field } => {
                     let origin = Origin::parse(&origin).map_err(|_| BridgeErrorCode::Invalid)?;
                     let title = state.service.bridge_credential_title(&origin, &id).map_err(map_err)?;
-                    let action = match field {
-                        CopyField::Username => "copy a username",
-                        CopyField::Password => "copy a password",
-                        CopyField::Totp => "copy a two-factor code",
-                    };
-                    ensure_approved(app, &state, &origin, action, Some(title))?;
+                    match field {
+                        CopyField::Username => {
+                            ensure_approved(app, &state, &origin, "copy a username", Some(title))?;
+                        }
+                        CopyField::Password | CopyField::Totp => {
+                            let action = "copy the password and two-factor codes of this login";
+                            ensure_secret_approved(app, &state, &origin, &id, action, title)?;
+                        }
+                    }
                     let secret = state.service.bridge_secret(&origin, &id, field).map_err(map_err)?;
                     let secs = state
                         .service

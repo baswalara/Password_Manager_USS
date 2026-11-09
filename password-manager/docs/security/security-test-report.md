@@ -123,7 +123,9 @@ All three are listed with justifications in `.cargo/audit.toml` (and `deny.toml`
 
 ## Defects found by testing
 
-See [bug-register.md](bug-register.md): 24 entries, including 2 critical authentication
+See [bug-register.md](bug-register.md): 40 entries (BUG-025 – BUG-040 come from the
+10 November internal security audit; the counts in this report are from the 3 October run and
+do not yet include the regression tests added for them), including 2 critical authentication
 bypasses in the original prototype, a fuzzer-found crash (BUG-008), a parser strictness gap
 (BUG-007), a visual-spoofing issue (BUG-009), two findings of our own pen test (unthrottled
 backup-import password check BUG-022, scripted keep-alive of the auto-lock BUG-023) and two

@@ -96,7 +96,9 @@ export const api = {
   openUrl: (id: string) => call<null>('open_credential_url', { id }),
 
   getSettings: () => call<SettingsDto>('get_settings'),
-  updateSettings: (settings: SettingsDto) => call<SettingsDto>('update_settings', { settings }),
+  /** Changes that weaken protection need `currentPassword` (the core answers `password_required`). */
+  updateSettings: (settings: SettingsDto, currentPassword: string | null = null) =>
+    call<SettingsDto>('update_settings', { settings, currentPassword }),
   securityReport: () => call<SecurityReport>('security_report'),
   securityEvents: () => call<EventDto[]>('security_events'),
   generatePassword: (policy: PasswordPolicy) => call<GeneratedDto>('generate_password', { policy }),
@@ -122,7 +124,7 @@ export const api = {
   deviceUnlockInfo: () => call<DeviceUnlockInfo>('device_unlock_info'),
   addDeviceUnlock: (label: string, currentPassword: string) =>
     call<DeviceSlotDto>('add_device_unlock', { label, currentPassword }),
-  removeDeviceUnlock: (id: string) => call<null>('remove_device_unlock', { id }),
+  removeDeviceUnlock: (id: string, currentPassword: string) => call<null>('remove_device_unlock', { id, currentPassword }),
   unlockWithDevice: (id: string) => call<UnlockResult>('unlock_with_device', { id }),
   respondDevicePin: (requestId: string, pin: string | null) => call<boolean>('respond_device_pin', { requestId, pin }),
   pendingBridgeRequests: () => call<BridgeApprovalRequest[]>('pending_bridge_requests'),

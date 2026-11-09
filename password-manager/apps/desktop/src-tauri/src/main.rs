@@ -29,12 +29,20 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use crate::state::AppState;
 
 /// Only the app's own bundled pages may ever be loaded in the window.
+///
+/// Debug builds load the UI from the Vite dev server, which listens on
+/// `127.0.0.1:1420` only. The dev URL names that exact address: `localhost`
+/// may resolve to `::1` first, where another local process could listen and
+/// serve its own script with full IPC access (BUG-038).
 fn is_app_url(url: &url::Url) -> bool {
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
         "http" | "https" => {
             url.host_str() == Some("tauri.localhost")
-                || (cfg!(debug_assertions) && url.host_str() == Some("localhost") && url.port() == Some(1420))
+                || (cfg!(debug_assertions)
+                    && url.scheme() == "http"
+                    && url.host_str() == Some("127.0.0.1")
+                    && url.port() == Some(1420))
         }
         _ => false,
     }

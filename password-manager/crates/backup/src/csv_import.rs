@@ -155,7 +155,7 @@ fn strip_control(s: &str, allow_newlines: bool) -> (String, bool) {
     let out: String = s
         .chars()
         .filter(|c| {
-            let invisible = c.is_control() || (!allow_newlines && validate::is_spoofing_char(*c));
+            let invisible = c.is_control() || (!allow_newlines && validate::is_format_char(*c));
             let keep = !invisible || (allow_newlines && matches!(c, '\n' | '\t'));
             changed |= !keep;
             keep
@@ -280,7 +280,12 @@ pub fn parse_csv(bytes: &[u8]) -> Result<CsvImport, ImportError> {
             None
         } else {
             match aegis_totp::parse(&raw_totp) {
-                Ok(t) => Some(t),
+                Ok(mut t) => {
+                    // Issuer/account are displayed: strip invisible characters (BUG-033).
+                    t.issuer = strip_control(&t.issuer, false).0;
+                    t.account = strip_control(&t.account, false).0;
+                    Some(t)
+                }
                 Err(_) => {
                     push_msg(
                         &mut warnings,

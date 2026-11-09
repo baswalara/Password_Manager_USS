@@ -1,14 +1,50 @@
+import { useEffect, useState } from 'react';
+
 import { GlobeIcon } from '../components/icons';
 import { Modal } from '../components/ui';
 import type { BridgeApprovalRequest } from '../lib/types';
 
+/** How long "Allow" stays disabled after the prompt appears or the window regains focus. */
+const ARM_DELAY_MS = 1000;
+
+/**
+ * Keeps "Allow" disabled for a moment after the dialog appears and every time
+ * the window regains focus, so a click or key press the user meant for
+ * something else cannot land on it (clickjacking / focus stealing, BUG-029).
+ */
+function useArmedAfterDelay(key: string): boolean {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    let timer: number | undefined;
+    const arm = () => {
+      window.clearTimeout(timer);
+      setArmed(false);
+      timer = window.setTimeout(() => setArmed(true), ARM_DELAY_MS);
+    };
+    const disarm = () => {
+      window.clearTimeout(timer);
+      setArmed(false);
+    };
+    arm();
+    window.addEventListener('focus', arm);
+    window.addEventListener('blur', disarm);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', arm);
+      window.removeEventListener('blur', disarm);
+    };
+  }, [key]);
+  return armed;
+}
+
 /**
  * Approval prompt for the browser extension. "Deny" is the default focused
  * action and closing the dialog denies, so an accidental Enter or Esc never
- * grants access. The full origin is shown so the user can spot look-alike
- * domains.
+ * grants access. "Allow" only becomes clickable a moment after the prompt is
+ * visible. The full origin is shown so the user can spot look-alike domains.
  */
 export function BridgeApprovalDialog({ request, onAnswer }: { request: BridgeApprovalRequest; onAnswer: (allow: boolean) => void }) {
+  const armed = useArmedAfterDelay(request.requestId);
   let host = request.origin;
   try {
     host = new URL(request.origin).host;
@@ -24,8 +60,8 @@ export function BridgeApprovalDialog({ request, onAnswer }: { request: BridgeApp
           <button type="button" className="btn-secondary" onClick={() => onAnswer(false)} data-autofocus>
             Deny
           </button>
-          <button type="button" className="btn-primary" onClick={() => onAnswer(true)}>
-            Allow until the vault locks
+          <button type="button" className="btn-primary" onClick={() => armed && onAnswer(true)} disabled={!armed} aria-disabled={!armed}>
+            {request.credentialTitle ? 'Allow this login until the vault locks' : 'Allow until the vault locks'}
           </button>
         </>
       }

@@ -52,9 +52,13 @@ impl Approvals {
         }
         let _ = app.emit("bridge-request", request);
         if let Some(w) = app.get_webview_window("main") {
+            // Make the prompt visible, but do not grab keyboard focus: a key
+            // press or click meant for another window must not land on the
+            // prompt (BUG-029). The task bar / dock flashes instead, and the
+            // UI keeps "Allow" disabled for a moment after it gains focus.
             let _ = w.unminimize();
             let _ = w.show();
-            let _ = w.set_focus();
+            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
         }
         let answer = rx.recv_timeout(APPROVAL_TIMEOUT).unwrap_or(false);
         lock(&self.pending).remove(&request_id);

@@ -48,7 +48,8 @@ use aegis_password::{estimate, generate_passphrase, generate_password, Passphras
 use aegis_vault::format::{self, DeviceSlot, ParsedVault, VaultKeySlots, MAX_DEVICE_SLOTS};
 use aegis_vault::model::{MAX_CREDENTIALS, MAX_PASSWORD_HISTORY};
 use aegis_vault::{
-    now_unix, validate, Credential, EventKind, PasswordHistoryEntry, Settings, VaultData, VaultError, VaultStore,
+    now_unix, validate, Credential, EventKind, PasswordHistoryEntry, PasswordUnlockRecord, Settings, VaultData,
+    VaultError, VaultStore,
 };
 
 pub use convert::strength_dto;
@@ -73,7 +74,11 @@ struct Session {
     dek: SecretKey,
     data: VaultData,
     strength_cache: HashMap<String, u8>,
+    /// Sites allowed to *list* their logins (and copy usernames).
     approved_origins: HashSet<String>,
+    /// (site, credential id) pairs allowed to copy that login's password or
+    /// 2FA code (BUG-026: listing approval alone no longer releases secrets).
+    approved_secrets: HashSet<(String, String)>,
     /// Last time an access event was logged per (kind, credential, field), so
     /// repeated copies do not rewrite the vault every second.
     access_logged: HashMap<(EventKind, String, &'static str), Instant>,
@@ -89,9 +94,20 @@ impl Session {
             data,
             strength_cache: HashMap::new(),
             approved_origins: HashSet::new(),
+            approved_secrets: HashSet::new(),
             access_logged: HashMap::new(),
         }
     }
+}
+
+/// True if going from `old` to `new` makes the vault easier to reach for
+/// someone at an unlocked computer (BUG-031); such changes need the master
+/// password.
+fn weakens_protection(old: &Settings, new: &Settings) -> bool {
+    (new.extension_bridge_enabled && !old.extension_bridge_enabled)
+        || new.auto_lock_secs > old.auto_lock_secs
+        || (old.lock_on_screen_lock && !new.lock_on_screen_lock)
+        || (old.lock_on_minimize && !new.lock_on_minimize)
 }
 
 fn device_slot_dto(d: &DeviceSlot) -> DeviceSlotDto {
@@ -139,10 +155,15 @@ fn current_totp(c: &Credential) -> Result<(SecretString, u32)> {
 fn build_credential(input: CredentialInput, existing: Option<&Credential>) -> Result<Credential> {
     let title = input.title.trim().to_owned();
     validate::title(&title)?;
+    validate::display_text(&title, "title")?;
     let username = input.username.trim().to_owned();
     validate::username(&username)?;
+    validate::display_text(&username, "username")?;
     let url = validate::normalize_url(&input.url)?;
     let tags = validate::normalize_tags(&input.tags)?;
+    for tag in &tags {
+        validate::display_text(tag, "tags")?;
+    }
     let password = match (input.password, existing) {
         (Some(p), _) => {
             validate::password(p.expose())?;
@@ -163,7 +184,13 @@ fn build_credential(input: CredentialInput, existing: Option<&Credential>) -> Re
         (None, Some(e)) => e.totp.clone(),
         (None, None) => None,
         (Some(t), _) if t.expose().trim().is_empty() => None,
-        (Some(t), _) => Some(aegis_totp::parse(t.expose()).map_err(|_| CoreError::Invalid("authenticator key"))?),
+        (Some(t), _) => {
+            let cfg = aegis_totp::parse(t.expose()).map_err(|_| CoreError::Invalid("authenticator key"))?;
+            // Issuer and account are displayed next to the code (BUG-033).
+            validate::display_text(&cfg.issuer, "authenticator key")?;
+            validate::display_text(&cfg.account, "authenticator key")?;
+            Some(cfg)
+        }
     };
     let now = now_unix();
     let (id, created_at, mut history, mut password_changed_at) = match existing {
@@ -283,9 +310,28 @@ impl VaultService {
         lock(&self.guard).check().map_err(|retry_after| CoreError::RateLimited { retry_after })
     }
 
+    /// Records a failed password check in the guard and mirrors the count
+    /// into the witness outside the vault folder (BUG-027).
     fn record_failure(&self) -> CoreError {
-        let retry_after = lock(&self.guard).record_failure();
+        let (retry_after, failures) = {
+            let mut g = lock(&self.guard);
+            let retry_after = g.record_failure();
+            (retry_after, g.failures())
+        };
+        if let Some(w) = lock(&self.witness).as_mut() {
+            w.note_failures(failures);
+        }
         CoreError::WrongPassword { retry_after }
+    }
+
+    /// Resets the failure count (guard and mirror); returns the failures
+    /// since the previous success.
+    fn record_success(&self) -> u32 {
+        let failures = lock(&self.guard).record_success();
+        if let Some(w) = lock(&self.witness).as_mut() {
+            w.note_failures(0);
+        }
+        failures
     }
 
     fn read_parsed(&self) -> Result<ParsedVault> {
@@ -306,7 +352,27 @@ impl VaultService {
     /// vault directory (e.g. the app's config directory), so that restoring an
     /// old copy of the whole vault folder is still detected as a rollback.
     pub fn set_generation_witness(&self, path: impl Into<std::path::PathBuf>) {
-        *lock(&self.witness) = Some(GenerationWitness::load(path));
+        let witness = GenerationWitness::load(path);
+        let mirrored_failures = witness.failures();
+        *lock(&self.witness) = Some(witness);
+        // A guard file reset to "0 failures" in the vault folder does not lift
+        // the delay while the copy outside the folder still has the count.
+        lock(&self.guard).raise_failures(mirrored_failures);
+    }
+
+    /// True if a witness is configured but its file was missing or damaged at
+    /// start although this vault already had one (BUG-032).
+    fn witness_lost(&self, data: &VaultData) -> bool {
+        data.witness_expected && lock(&self.witness).as_ref().is_some_and(GenerationWitness::was_missing)
+    }
+
+    fn witness_configured(&self) -> bool {
+        lock(&self.witness).is_some()
+    }
+
+    /// Authenticated record of a master-password / recovery-key unlock now.
+    fn password_unlock_record(&self) -> PasswordUnlockRecord {
+        PasswordUnlockRecord { at: now_unix(), boot_epoch: self.boot_epoch().unwrap_or(0) }
     }
 
     /// Records a generation in the guard and the witness; `true` = rollback.
@@ -371,6 +437,8 @@ impl VaultService {
         let slots = VaultKeySlots::create(&vault_id, &dek, pw.as_bytes(), recovery.secret(), self.kdf)?;
         let mut data = VaultData::default();
         data.record(EventKind::VaultCreated, "");
+        data.password_unlock = self.password_unlock_record();
+        data.witness_expected = self.witness_configured();
         let bytes = format::encode(&vault_id, 1, &slots, &dek, &data)?;
         self.store.write_vault(&bytes)?;
         self.reset_generation(&hex_encode(&vault_id), 1);
@@ -415,18 +483,31 @@ impl VaultService {
         // A slot that opens but a payload that fails authentication means
         // tampering: report it and do not count it as a password failure.
         let data = parsed.decrypt(&dek)?;
-        let failures = {
-            let mut g = lock(&self.guard);
-            if kind != EventKind::UnlockedWithDevice {
-                // A master-password / recovery-key unlock opens a new window
-                // for device unlock (never the device unlock itself).
-                g.note_password_unlock(self.boot_epoch());
-            }
-            g.record_success()
-        };
+        let device_unlock = kind == EventKind::UnlockedWithDevice;
+        if device_unlock {
+            // BUG-028: the pre-check used the (editable) guard file. Re-check
+            // the 72 h / restart rules against the authenticated record in
+            // the payload; on failure the DEK and data are dropped (zeroized).
+            let record = data.password_unlock;
+            aegis_auth::password_unlock_is_recent(record.at, record.boot_epoch, self.boot_epoch())
+                .map_err(CoreError::DeviceUnlockDenied)?;
+        } else {
+            // A master-password / recovery-key unlock opens a new window for
+            // device unlock (never the device unlock itself).
+            lock(&self.guard).note_password_unlock(self.boot_epoch());
+        }
+        let failures = self.record_success();
+        // Checked before `note_generation`, which rewrites the witness.
+        let witness_lost = self.witness_lost(&data);
         let rollback = self.note_generation(&parsed.vault_id_hex(), parsed.generation);
         let mut session = Session::new(parsed.vault_id, parsed.generation, parsed.slots.clone(), dek, data);
         let mut new_data = session.data.clone();
+        if !device_unlock {
+            new_data.password_unlock = self.password_unlock_record();
+        }
+        if self.witness_configured() {
+            new_data.witness_expected = true;
+        }
         if failures > 0 {
             new_data.record(
                 EventKind::FailedUnlockAttempts,
@@ -439,11 +520,17 @@ impl VaultService {
                 "the vault file was older than the last version opened on this device",
             );
         }
+        if witness_lost {
+            new_data.record(
+                EventKind::RollbackDetected,
+                "the rollback record kept outside the vault folder was missing or damaged",
+            );
+        }
         new_data.record(kind, detail);
         // Recording the events is best effort: a read-only disk must not prevent unlocking.
         let _ = self.commit(&mut session, new_data);
         *lock(&self.session) = Some(session);
-        Ok(UnlockResult { failed_attempts_since_last_unlock: failures, rollback_detected: rollback })
+        Ok(UnlockResult { failed_attempts_since_last_unlock: failures, rollback_detected: rollback || witness_lost })
     }
 
     /// Forgot-password flow: unlocks with the recovery key, sets a new master
@@ -487,7 +574,7 @@ impl VaultService {
             // The file on disk is not the vault we have open.
             return Err(CoreError::Tampered);
         }
-        lock(&self.guard).record_success();
+        self.record_success();
         Ok(())
     }
 
@@ -538,11 +625,24 @@ impl VaultService {
         self.rekey(current, EventKind::RecoveryKeyRegenerated, "vault key rotated")
     }
 
+    /// True if `vault.enc` exists and is structurally valid (it may still
+    /// fail authentication later, but it is not "damaged").
+    fn current_vault_is_healthy(&self) -> bool {
+        self.store.vault_exists() && self.store.read_vault().is_ok_and(|b| ParsedVault::parse(&b).is_ok())
+    }
+
     /// Damaged vault: restores the previous generation.
+    ///
+    /// Only allowed when the current vault is missing or damaged (BUG-025):
+    /// otherwise anyone at the lock screen could silently roll back the last
+    /// save (e.g. bring back a removed device-unlock slot) without a password.
     pub fn restore_previous_version(&self) -> Result<()> {
         let _serial = lock(&self.serial);
         if self.is_unlocked() {
             return Err(CoreError::Invalid("vault state"));
+        }
+        if self.current_vault_is_healthy() {
+            return Err(CoreError::VaultExists);
         }
         self.store.restore_previous()?;
         Ok(())
@@ -551,24 +651,34 @@ impl VaultService {
     /// Damaged vault: moves it aside (never deletes it) so a new vault can be created.
     pub fn quarantine_damaged_vault(&self) -> Result<()> {
         let _serial = lock(&self.serial);
+        self.quarantine_damaged_vault_locked()
+    }
+
+    /// [`Self::quarantine_damaged_vault`] for callers that already hold `serial`.
+    fn quarantine_damaged_vault_locked(&self) -> Result<()> {
         if self.is_unlocked() {
             return Err(CoreError::Invalid("vault state"));
         }
         if self.store.vault_exists() {
-            if let Ok(bytes) = self.store.read_vault() {
-                if ParsedVault::parse(&bytes).is_ok() {
-                    // Only damaged vaults may be moved aside.
-                    return Err(CoreError::VaultExists);
-                }
+            if self.current_vault_is_healthy() {
+                // Only damaged vaults may be moved aside.
+                return Err(CoreError::VaultExists);
             }
-            let target = self.store.dir().join(format!("vault.damaged-{}.enc", now_unix()));
+            let target = self.quarantine_name("vault.damaged")?;
             std::fs::rename(self.store.vault_path(), target).map_err(|_| CoreError::Io)?;
         }
         if self.store.prev_exists() {
-            let target = self.store.dir().join(format!("vault.prev.damaged-{}.enc", now_unix()));
+            let target = self.quarantine_name("vault.prev.damaged")?;
             std::fs::rename(self.store.prev_path(), target).map_err(|_| CoreError::Io)?;
         }
         Ok(())
+    }
+
+    /// Unique name for a quarantined file. The random part keeps two
+    /// quarantines within the same second from overwriting each other (BUG-036).
+    fn quarantine_name(&self, prefix: &str) -> Result<std::path::PathBuf> {
+        let suffix = random::id_hex()?;
+        Ok(self.store.dir().join(format!("{prefix}-{}-{}.enc", now_unix(), &suffix[..8])))
     }
 
     // ------------------------------------------------------------ device unlock
@@ -640,7 +750,13 @@ impl VaultService {
     }
 
     /// Removes a device unlock slot (the master password keeps working).
-    pub fn remove_device_unlock(&self, slot_id: &str) -> Result<()> {
+    /// Needs the current master password, like setting one up (BUG-031).
+    pub fn remove_device_unlock(&self, slot_id: &str, current_password: &str) -> Result<()> {
+        let _serial = lock(&self.serial);
+        if !self.is_unlocked() {
+            return Err(CoreError::Locked);
+        }
+        self.verify_current_password(current_password)?;
         self.with_session(|s| {
             let mut slots = s.slots.clone();
             let index = slots.device_slots.iter().position(|d| d.id_hex() == slot_id).ok_or(CoreError::NotFound)?;
@@ -873,10 +989,20 @@ impl VaultService {
         self.with_session(|s| Ok(convert::settings_dto(&s.data.settings)))
     }
 
-    /// Updates settings (validated, integrity-protected).
-    pub fn update_settings(&self, dto: &SettingsDto) -> Result<SettingsDto> {
+    /// Updates settings (validated, integrity-protected). Changes that weaken
+    /// protection – enabling browser access, a longer auto-lock, turning off
+    /// lock-on-screen-lock or lock-on-minimise – need `current_password`
+    /// (throttled like every password check); without it the call fails with
+    /// [`CoreError::PasswordRequired`] (BUG-031).
+    pub fn update_settings(&self, dto: &SettingsDto, current_password: Option<&str>) -> Result<SettingsDto> {
         let new = convert::settings_from(dto);
         new.validate()?;
+        let _serial = lock(&self.serial);
+        let old = self.with_session(|s| Ok(s.data.settings.clone()))?;
+        if weakens_protection(&old, &new) {
+            let password = current_password.ok_or(CoreError::PasswordRequired)?;
+            self.verify_current_password(password)?;
+        }
         self.mutate(|d| {
             if d.settings != new {
                 let detail = format!(
@@ -1003,10 +1129,14 @@ impl VaultService {
             Err(VaultError::WrongKey) => return Err(self.record_failure()),
             Err(e) => return Err(e.into()),
         };
-        let data = parsed.decrypt(&dek)?;
-        drop(_serial);
-        self.quarantine_damaged_vault()?;
-        let _serial = lock(&self.serial);
+        let mut data = parsed.decrypt(&dek)?;
+        // `serial` stays held: the "no usable vault" check above and the
+        // quarantine + install below must not interleave with another
+        // restore or a vault creation (BUG-036).
+        self.quarantine_damaged_vault_locked()?;
+        // Restoring with the backup's master password counts as a password unlock.
+        data.password_unlock = self.password_unlock_record();
+        data.witness_expected = self.witness_configured();
         let generation = parsed.generation.saturating_add(1);
         let bytes = format::encode(&parsed.vault_id, generation, &parsed.slots, &dek, &data)?;
         self.store.write_vault(&bytes)?;
@@ -1176,30 +1306,69 @@ impl VaultService {
         })
     }
 
-    /// Whether the user approved `origin` in this unlocked session.
+    /// Whether the user approved `origin` (listing its logins, copying
+    /// usernames) in this unlocked session.
     pub fn bridge_is_approved(&self, origin: &Origin) -> Result<bool> {
         self.with_session(|s| Ok(s.approved_origins.contains(&origin.serialize())))
     }
 
-    /// Records the user's approval for `origin` until the vault locks.
+    /// Records the user's approval for `origin` to list its logins (and copy
+    /// usernames) until the vault locks. Passwords and 2FA codes need a
+    /// separate per-login approval: [`Self::bridge_approve_secret`].
     pub fn bridge_approve(&self, origin: &Origin) -> Result<()> {
         let o = origin.serialize();
         self.with_session(|s| {
             Self::require_bridge(s)?;
             s.approved_origins.insert(o.clone());
             let mut new_data = s.data.clone();
-            new_data.record(EventKind::ExtensionAccessApproved, o);
+            new_data.record(EventKind::ExtensionAccessApproved, format!("{o} · list logins"));
             let _ = self.commit(s, new_data);
             Ok(())
         })
     }
 
-    /// Secret for an approved, matching origin (caller copies it to the clipboard).
+    /// Whether the user allowed `origin` to copy the password / 2FA code of
+    /// login `id` in this unlocked session.
+    pub fn bridge_secret_is_approved(&self, origin: &Origin, id: &str) -> Result<bool> {
+        validate::id(id)?;
+        self.with_session(|s| Ok(s.approved_secrets.contains(&(origin.serialize(), id.to_owned()))))
+    }
+
+    /// Records the user's approval for `origin` to copy the password / 2FA
+    /// code of login `id` (which must match the site) until the vault locks.
+    pub fn bridge_approve_secret(&self, origin: &Origin, id: &str) -> Result<()> {
+        validate::id(id)?;
+        let o = origin.serialize();
+        self.with_session(|s| {
+            Self::require_bridge(s)?;
+            let c = s.data.find(id).ok_or(CoreError::NotFound)?;
+            if !origin.matches_credential(&c.url) {
+                return Err(CoreError::NotFound);
+            }
+            let detail = format!("{o} · {}", c.title);
+            s.approved_secrets.insert((o, id.to_owned()));
+            let mut new_data = s.data.clone();
+            new_data.record(EventKind::ExtensionAccessApproved, detail);
+            let _ = self.commit(s, new_data);
+            Ok(())
+        })
+    }
+
+    /// Secret for an approved, matching origin (caller copies it to the
+    /// clipboard). Usernames need the site approval; passwords and 2FA codes
+    /// need the per-login approval (BUG-026).
     pub fn bridge_secret(&self, origin: &Origin, id: &str, field: CopyField) -> Result<SecretString> {
         validate::id(id)?;
         self.with_session(|s| {
             Self::require_bridge(s)?;
-            if !s.approved_origins.contains(&origin.serialize()) {
+            let o = origin.serialize();
+            let approved = match field {
+                CopyField::Username => {
+                    s.approved_origins.contains(&o) || s.approved_secrets.contains(&(o.clone(), id.to_owned()))
+                }
+                CopyField::Password | CopyField::Totp => s.approved_secrets.contains(&(o.clone(), id.to_owned())),
+            };
+            if !approved {
                 return Err(CoreError::NotApproved);
             }
             let c = s.data.find(id).ok_or(CoreError::NotFound)?;

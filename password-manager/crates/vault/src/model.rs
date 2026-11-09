@@ -17,6 +17,8 @@ pub const PAYLOAD_SCHEMA: u32 = 1;
 pub const MAX_CREDENTIALS: usize = 10_000;
 /// Maximum number of retained security events.
 pub const MAX_EVENTS: usize = 200;
+/// Settings changes within this many seconds are merged into one event.
+pub const ROUTINE_MERGE_SECS: i64 = 60;
 /// Retired passwords kept per credential.
 pub const MAX_PASSWORD_HISTORY: usize = 5;
 
@@ -32,12 +34,39 @@ pub struct VaultData {
     pub settings: Settings,
     /// Non-secret security audit trail.
     pub events: Vec<SecurityEvent>,
+    /// When the master password (or recovery key) last unlocked this vault.
+    /// Kept inside the authenticated payload so the device-unlock rules
+    /// (72 h, restart) cannot be bypassed by editing the unlock-guard file
+    /// (BUG-028). Absent in older vaults (= no recent password unlock).
+    #[serde(default)]
+    pub password_unlock: PasswordUnlockRecord,
+    /// Set once a rollback witness outside the vault folder has been written
+    /// for this vault; a later missing witness is then reported (BUG-032).
+    #[serde(default)]
+    pub witness_expected: bool,
 }
 
 impl Default for VaultData {
     fn default() -> Self {
-        Self { schema: PAYLOAD_SCHEMA, credentials: Vec::new(), settings: Settings::default(), events: Vec::new() }
+        Self {
+            schema: PAYLOAD_SCHEMA,
+            credentials: Vec::new(),
+            settings: Settings::default(),
+            events: Vec::new(),
+            password_unlock: PasswordUnlockRecord::default(),
+            witness_expected: false,
+        }
     }
+}
+
+/// Authenticated record of the last master-password / recovery-key unlock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordUnlockRecord {
+    /// UNIX time of the unlock (0 = never).
+    pub at: i64,
+    /// UNIX time at which the computer had booted then (0 = unknown).
+    pub boot_epoch: i64,
 }
 
 impl fmt::Debug for VaultData {
@@ -81,16 +110,31 @@ impl VaultData {
         Ok(())
     }
 
-    /// Appends an audit event, keeping only the most recent [`MAX_EVENTS`].
+    /// Appends an audit event, keeping at most [`MAX_EVENTS`].
+    ///
+    /// The log cannot be flushed with cheap events (BUG-030): repeated
+    /// settings changes within [`ROUTINE_MERGE_SECS`] replace each other
+    /// instead of piling up, and when the log is full the oldest *routine*
+    /// event (settings changes, plain unlocks) is dropped first, so reveals,
+    /// copies, approvals and failed attempts survive.
     pub fn record(&mut self, kind: EventKind, detail: impl Into<String>) {
         let mut detail: String = detail.into();
         if detail.chars().count() > 200 {
             detail = detail.chars().take(200).collect();
         }
-        self.events.push(SecurityEvent { at: crate::now_unix(), kind, detail });
-        if self.events.len() > MAX_EVENTS {
-            let excess = self.events.len() - MAX_EVENTS;
-            self.events.drain(0..excess);
+        let at = crate::now_unix();
+        if kind == EventKind::SettingsChanged {
+            if let Some(last) = self.events.last_mut() {
+                if last.kind == kind && at.saturating_sub(last.at) < ROUTINE_MERGE_SECS {
+                    *last = SecurityEvent { at, kind, detail };
+                    return;
+                }
+            }
+        }
+        self.events.push(SecurityEvent { at, kind, detail });
+        while self.events.len() > MAX_EVENTS {
+            let index = self.events.iter().position(|e| e.kind.is_routine()).unwrap_or(0);
+            self.events.remove(index);
         }
     }
 
@@ -240,6 +284,14 @@ pub enum EventKind {
     DeviceUnlockRemoved,
     /// Unlocked with a biometric / security key (`detail`: label).
     UnlockedWithDevice,
+}
+
+impl EventKind {
+    /// Routine events are dropped first when the audit log is full. Anything
+    /// that shows access to secrets or a security-relevant change is not routine.
+    pub fn is_routine(self) -> bool {
+        matches!(self, EventKind::SettingsChanged | EventKind::Unlocked)
+    }
 }
 
 /// One audit event. `detail` must never contain secrets.

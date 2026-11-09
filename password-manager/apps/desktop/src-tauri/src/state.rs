@@ -109,6 +109,7 @@ impl AppState {
         self.approvals.cancel_all();
         *lock(&self.pending_recovery) = None;
         *lock(&self.pending_csv) = None;
+        *lock(&self.imported_csv) = None;
         *lock(&self.pending_backup) = None;
         self.bridge.stop();
         if was_unlocked {

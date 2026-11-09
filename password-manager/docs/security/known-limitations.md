@@ -52,6 +52,12 @@ documented limits – not oversights.
   and against a witness file outside the vault folder), not prevented: someone who can write to
   both the vault folder and `~/.config` can roll both back. There is no trusted storage outside
   the user's home directory (TPM-backed monotonic counters are not used).
+* **The attempt counter is not tamper-proof against someone who can write your files.**
+  Deleting or corrupting `unlock-guard.json` now applies the *maximum* delay (BUG-027), and the
+  counter is mirrored in the rollback-witness file outside the vault folder (the larger value
+  wins). But someone who can write *both* files can replace them with valid files that say
+  "0 failures". There is no secret available before unlock to authenticate them with. Such an
+  attacker can also copy `vault.enc` and guess offline, so the counter only protects the in-app path.
 * Deleting the CSV export is best effort: on SSDs and copy-on-write filesystems old blocks can
   survive. Empty the trash and avoid exporting into cloud-synced folders.
 
@@ -72,6 +78,14 @@ documented limits – not oversights.
   password for up to 72 hours; anyone who can make the hardware approve (e.g. a coerced
   fingerprint) within that window can unlock. The master password is still needed after every
   restart, every 72 h and after 3 device failures.
+* **The 72 h / restart rules are enforced by the app, not by cryptography.** Since BUG-028 the
+  time and boot of the last master-password unlock are kept inside the *encrypted* vault and
+  re-checked after a device unlock, so editing `unlock-guard.json` no longer helps. However, the
+  device slot's secret is static: Windows Hello signs the same challenge every time, and a FIDO2
+  key returns the same `hmac-secret`. Malware running as you that gets you to approve **one**
+  Hello / security-key prompt for the credential named in the vault header can then unwrap that
+  slot offline at any later time. Remove device unlock (Settings) if you suspect malware;
+  changing the master password also removes it.
 
 ## Untested code (honest status)
 
@@ -88,7 +102,9 @@ documented limits – not oversights.
 
 ## Platform verification
 
-* **Linux** is fully tested: 182 unit/integration/adversarial tests, 49 end-to-end checks
+* **Linux** is fully tested (before the BUG-025…040 hardening round: 182 unit/integration/adversarial
+  tests; that round added 16 – 198 pass in a Windows run, Linux and the end-to-end suites still to be
+  re-run): 49 end-to-end checks
   against the real app (UI, bridge, device unlock with a simulated provider, real Chrome),
   coverage-guided fuzzing, manual checks on a real GNOME desktop.
 * **Windows** code is compiled and linted (`clippy -D warnings`) for `x86_64-pc-windows-msvc`
@@ -109,7 +125,17 @@ documented limits – not oversights.
 
 ## Same-user malware and the bridge
 
-Malware running as your user can start our own native-host binary and send it requests. It
-then reaches the per-site approval prompt in the desktop window and cannot obtain anything
-without your click. It could, however, read the clipboard after you copy a password
-(see above).
+Malware running as your user can start our own native-host binary and send it requests. The
+desktop app's "is this our native host?" check (the peer's executable path) is **not** a
+security boundary against such malware (BUG-040). It can load its own code into a host process
+it starts (`LD_PRELOAD` or `ptrace` of its own child on Linux, DLL injection on Windows), and
+the path check still passes. A check inside the host cannot help either, because preloaded
+code runs before the host's `main`. What protects your secrets is the approval in the desktop
+window. Since BUG-026, each **password or 2FA code** needs its own approval (per login, until
+the vault locks), so approving "show the logins for this site" no longer allows silent copying.
+Malware could still read the clipboard after *you* copy a password (see above).
+
+The extension id is pinned, but it is not a secret. It is derived from the public `key` in the
+extension manifest, so any *unpacked* extension with the same key gets the same id. Only someone
+who can install unpacked extensions in your browser (developer mode, i.e. local access) can use
+this.

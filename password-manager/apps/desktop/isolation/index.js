@@ -2,15 +2,18 @@
 //
 // Every IPC message from the main UI passes through this hook before Tauri
 // encrypts it (AES-GCM, key created at runtime) and hands it to the Rust core,
-// which only accepts messages encrypted by this context. A compromised script
-// in the main UI (e.g. a malicious npm dependency) therefore cannot reach the
-// core without passing these checks:
+// which only accepts messages encrypted by this context. Checks:
 //   * the command must be one of Aegis Vault's allow-listed commands (the same
 //     list as src-tauri/build.rs – checked by scripts/security-check.sh);
-//   * the arguments must be a plain object below a size cap.
+//   * the arguments must be a plain object below a size cap, with exactly the
+//     argument names that command takes (ARG_SHAPES) and the expected types.
 // Rejected calls are rewritten to a command the core's ACL does not know, so
-// the caller receives an error instead of hanging. The Rust core still
-// validates every argument itself – this is defence in depth.
+// the caller receives an error instead of hanging.
+//
+// Honest scope (BUG-037): a compromised script in the main UI can still call
+// every allow-listed command with well-formed arguments – exactly what the
+// legitimate UI can do. This hook only removes malformed or unexpected calls;
+// every security decision is made, and every argument validated, in Rust.
 'use strict';
 
 const COMMANDS = [
@@ -64,8 +67,54 @@ const ALLOWED = new Set([...COMMANDS, ...PLUGIN_COMMANDS]);
 const MAX_ARGS_BYTES = 256 * 1024;
 const REJECTED = 'aegis_isolation_rejected';
 
-function argsAcceptable(args) {
-  if (args === undefined || args === null) return true;
+// Argument names and types per command ('s' string, 'b' boolean, 'o' object,
+// 'a' array, 's?' string or null). Commands not listed take no arguments.
+const ARG_SHAPES = {
+  create_vault: { password: 's', confirm: 's' },
+  unlock: { password: 's' },
+  recover: { recoveryKey: 's', newPassword: 's', confirm: 's' },
+  get_credential: { id: 's' },
+  reveal_secret: { id: 's', field: 's' },
+  copy_secret: { id: 's', field: 's' },
+  copy_generated: { value: 's' },
+  add_credential: { input: 'o' },
+  update_credential: { id: 's', input: 'o' },
+  delete_credential: { id: 's' },
+  update_settings: { settings: 'o', currentPassword: 's?' },
+  generate_password: { policy: 'o' },
+  generate_passphrase: { policy: 'o' },
+  check_strength: { password: 's', context: 'a' },
+  change_master_password: { current: 's', newPassword: 's', confirm: 's' },
+  regenerate_recovery_key: { current: 's' },
+  restore_backup: { password: 's' },
+  merge_backup: { password: 's' },
+  open_credential_url: { id: 's' },
+  respond_bridge_request: { requestId: 's', allow: 'b' },
+  add_device_unlock: { label: 's', currentPassword: 's' },
+  remove_device_unlock: { id: 's', currentPassword: 's' },
+  unlock_with_device: { id: 's' },
+  respond_device_pin: { requestId: 's', pin: 's?' },
+};
+
+function typeOk(value, type) {
+  switch (type) {
+    case 's':
+      return typeof value === 'string';
+    case 's?':
+      return value === null || value === undefined || typeof value === 'string';
+    case 'b':
+      return typeof value === 'boolean';
+    case 'a':
+      return Array.isArray(value);
+    case 'o':
+      return value !== null && typeof value === 'object' && !Array.isArray(value);
+    default:
+      return false;
+  }
+}
+
+function argsAcceptable(cmd, args) {
+  if (args === undefined || args === null) args = {};
   if (typeof args !== 'object' || Array.isArray(args)) return false;
   let size;
   try {
@@ -73,11 +122,22 @@ function argsAcceptable(args) {
   } catch {
     return false;
   }
-  return size <= MAX_ARGS_BYTES;
+  if (size > MAX_ARGS_BYTES) return false;
+  // The event plugin's own arguments are validated by Tauri.
+  if (PLUGIN_COMMANDS.includes(cmd)) return true;
+  const shape = ARG_SHAPES[cmd] || {};
+  for (const key of Object.keys(args)) {
+    if (!Object.prototype.hasOwnProperty.call(shape, key)) return false;
+  }
+  for (const [key, type] of Object.entries(shape)) {
+    if (!typeOk(args[key], type)) return false;
+  }
+  return true;
 }
 
 window.__TAURI_ISOLATION_HOOK__ = (message) => {
-  const ok = message && typeof message.cmd === 'string' && ALLOWED.has(message.cmd) && argsAcceptable(message.payload);
+  const ok =
+    message && typeof message.cmd === 'string' && ALLOWED.has(message.cmd) && argsAcceptable(message.cmd, message.payload);
   if (ok) return message;
   return { ...message, cmd: REJECTED, payload: {} };
 };

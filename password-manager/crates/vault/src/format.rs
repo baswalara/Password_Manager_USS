@@ -220,7 +220,8 @@ impl DeviceSlot {
         if !valid_device_kind(kind) {
             return Err(VaultError::Format("bad device kind"));
         }
-        if !valid_device_label(label) {
+        // New labels get the strict check (BUG-033); stored ones the original.
+        if !valid_device_label(label) || crate::validate::display_text(label, "label").is_err() {
             return Err(VaultError::Invalid("label"));
         }
         if handle.is_empty() || handle.len() > MAX_DEVICE_HANDLE_LEN {

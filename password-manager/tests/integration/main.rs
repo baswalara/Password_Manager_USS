@@ -114,7 +114,8 @@ fn settings_roundtrip_and_audit_log() {
     let mut s = svc.settings().unwrap();
     s.auto_lock_secs = 120;
     s.clipboard_clear_secs = 15;
-    svc.update_settings(&s).unwrap();
+    // Shorter auto-lock = stricter: no password needed.
+    svc.update_settings(&s, None).unwrap();
     svc.lock();
     svc.unlock(STRONG_PW).unwrap();
     assert_eq!(svc.settings().unwrap().auto_lock_secs, 120);

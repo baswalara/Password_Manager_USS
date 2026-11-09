@@ -244,6 +244,73 @@ fn damaged_vault_can_be_restored_from_previous_generation() {
     assert!(!svc.list().unwrap().is_empty());
 }
 
+/// BUG-025 regression: "restore previous version" is refused while the
+/// current vault is healthy – otherwise anyone at the lock screen could roll
+/// back the last save (e.g. bring back a removed device-unlock slot or a
+/// deleted login) without a password.
+#[test]
+fn previous_version_cannot_replace_a_healthy_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path());
+    create(&svc);
+    let doomed = svc.add(input("Leaked", "u", "old-password", "")).unwrap();
+    svc.delete(&doomed).unwrap();
+    svc.lock();
+    let store = VaultStore::open(dir.path()).unwrap();
+    let before = fs::read(store.vault_path()).unwrap();
+    assert!(matches!(svc.restore_previous_version(), Err(CoreError::VaultExists)));
+    assert_eq!(fs::read(store.vault_path()).unwrap(), before, "the healthy vault was replaced");
+    svc.unlock(STRONG_PW).unwrap();
+    assert!(svc.list().unwrap().is_empty(), "the deleted login came back");
+}
+
+/// BUG-036 regression: two quarantines in the same second keep both files.
+#[test]
+fn quarantined_files_never_overwrite_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path());
+    let store = VaultStore::open(dir.path()).unwrap();
+    for content in [&b"damaged one"[..], &b"damaged two"[..]] {
+        fs::write(store.vault_path(), content).unwrap();
+        svc.quarantine_damaged_vault().unwrap();
+    }
+    let kept: Vec<Vec<u8>> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("vault.damaged-"))
+        .map(|e| fs::read(e.path()).unwrap())
+        .collect();
+    assert_eq!(kept.len(), 2, "a quarantined file was overwritten");
+}
+
+/// BUG-032 regression: deleting the witness outside the vault folder (to hide
+/// a whole-folder rollback) is itself reported.
+#[test]
+fn a_deleted_rollback_witness_is_reported() {
+    let base = tempfile::tempdir().unwrap();
+    let vault_dir = base.path().join("vault");
+    let witness = base.path().join("config").join("rollback-witness.json");
+    fs::create_dir_all(&vault_dir).unwrap();
+    {
+        let svc = service(&vault_dir);
+        svc.set_generation_witness(&witness);
+        create(&svc);
+        svc.lock();
+        // A normal unlock reports nothing.
+        assert!(!svc.unlock(STRONG_PW).unwrap().rollback_detected);
+        svc.lock();
+    }
+    fs::remove_file(&witness).unwrap();
+    let svc = service(&vault_dir);
+    svc.set_generation_witness(&witness);
+    assert!(svc.unlock(STRONG_PW).unwrap().rollback_detected, "a deleted witness went unnoticed");
+    let events = svc.events().unwrap();
+    assert!(events.iter().any(|e| e.kind == "rollback_detected" && e.detail.contains("outside the vault folder")));
+    // Reported once; the witness is rebuilt.
+    svc.lock();
+    assert!(!svc.unlock(STRONG_PW).unwrap().rollback_detected);
+}
+
 /// Damaged vaults are moved aside, never deleted; healthy vaults cannot be.
 #[test]
 fn quarantine_only_moves_damaged_vaults() {

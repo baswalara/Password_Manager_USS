@@ -73,6 +73,25 @@ What the scripts install:
 
 The first app build compiles the Rust core and takes a few minutes; later starts are fast.
 
+### Hosting Aegis Vault for peer testing (VM checklist)
+
+The development build is **not** a hardened build. For a VM that other people will attack:
+
+1. **Run the release package only** (`./start.sh --build`, then `sudo apt install ./…/Aegis Vault_1.0.0_amd64.deb`
+   and start `aegis-vault`). Never expose `./start.sh` / `npm run app:dev`: debug builds have the web
+   inspector enabled (any IPC command can be called from its console), load the UI from the Vite dev
+   server on `127.0.0.1:1420`, and honour the debug-only variables `AEGIS_VAULT_DATA_DIR`,
+   `AEGIS_SIMULATED_BIOMETRIC` and `TAURI_WEBVIEW_AUTOMATION`.
+2. **Use a GNOME session** (Ubuntu default). Screen-lock locking needs systemd-logind and OS idle time
+   needs GNOME's Mutter idle monitor; on XFCE/KDE/xrdp sessions both silently fall back (see
+   [known limitations](password-manager/docs/security/known-limitations.md#auto-lock)).
+3. **Give the demo vault a strong master password** (≥ 4 random words). Testers logged in as the
+   same user can copy `vault.enc` and guess offline – Argon2id is then the only defence.
+4. Register the browser bridge for the installed app (`password-manager/scripts/install-native-host.sh`
+   with no arguments) and load the extension from `password-manager/apps/extension/dist`.
+5. Run `password-manager/scripts/security-check.sh` on the exact commit you deploy, and fill in the
+   release-key fingerprint below before handing out signed builds.
+
 ## Platform support
 
 | Feature | Linux | Windows 10/11 | macOS |
@@ -116,16 +135,16 @@ Windows tests to run on a Windows PC before submission are listed under [Windows
 | Encryption | XChaCha20-Poly1305 (AEAD); random 256-bit data key wrapped by password- and recovery-derived keys; HKDF key separation |
 | Integrity | Whole header bound as associated data — flipping *any* byte is detected (tested on every byte) |
 | Keys in memory | Only in the Rust process while unlocked; kept in a memory-locked pool (never swapped, excluded from core dumps); zeroized on lock. Linux: process non-dumpable (no `ptrace`/`/proc/<pid>/mem` by other programs). Windows: process ACL blocks memory reads, thread injection and handle duplication by other programs; crash dumps exclude the heap |
-| Brute force | Exponential delay after 3 failures, enforced before the KDF, persisted, fail-closed if the counter is deleted |
-| UI / webview | Strict CSP (no inline scripts) + Trusted Types, Tauri isolation hook re-checks every call, only 44 allow-listed commands, no file/shell/HTTP access, no navigation, secrets only on explicit reveal |
+| Brute force | Exponential delay after 3 failures, enforced before the KDF, persisted and mirrored outside the vault folder; deleting or resetting the counter gives the maximum delay (15 min) |
+| UI / webview | Strict CSP (no inline scripts) + Trusted Types, Tauri isolation hook re-checks every call (command name and argument shapes), only 44 allow-listed commands, no file/shell/HTTP access, no navigation, secrets only on explicit reveal |
 | Auto-lock | Inactivity (uses the OS idle time, so a script cannot keep the vault open), sleep, screen lock, minimise |
 | Device unlock | Separate key slot released only by Windows Hello / a FIDO2 key; needs the master password to set up; master password again after restart, 72 h or 3 failures |
 | Rollback | Generation counter checked against two records, one outside the vault folder |
 | Supply chain | `cargo audit`, `cargo deny` (licences, sources), `npm audit`, npm install scripts disabled, fuzzing, SBOMs, signed release checksums |
 | Clipboard | Copied by the core, excluded from clipboard history, auto-cleared only if unchanged, cleared on lock/exit |
 | Storage | Atomic writes (temp + fsync + rename), previous generation kept, single-instance lock; `0700`/`0600` permissions (Linux), owner-only local AppData (Windows) |
-| Browser bridge | No content scripts; pinned extension id; per-user Unix socket (Linux) or owner-only named pipe (Windows) with an executable check on both ends; per-site approval; exact origin matching; secrets never cross the bridge |
-| Assurance | 182 Rust tests (120 unit, 6 integration, 56 adversarial incl. 8 property fuzzers) + 4 Windows-only tests, 49 end-to-end checks on the real app (18 UI, 17 bridge protocol, 6 device unlock, 8 in real Google Chrome), ≈ 122 M libFuzzer executions without a crash, clippy/fmt/audit/deny gates for Linux **and** Windows |
+| Browser bridge | No content scripts; pinned extension id; per-user Unix socket (Linux) or owner-only named pipe (Windows) with an executable check on both ends; per-site approval to list logins plus per-login approval before any password or 2FA code is copied; exact origin matching; secrets never cross the bridge |
+| Assurance | 198 Rust tests (126 unit incl. the 4 Windows-only ones, 6 integration, 66 adversarial incl. 8 property fuzzers; counted in a Windows run – re-count on Linux), 49 end-to-end checks on the real app (18 UI, 17 bridge protocol, 6 device unlock, 8 in real Google Chrome), ≈ 122 M libFuzzer executions without a crash, clippy/fmt/audit/deny gates for Linux **and** Windows |
 
 Details: [security architecture](password-manager/docs/security/security-architecture.md) ·
 [threat model](password-manager/docs/security/threat-model.md) ·

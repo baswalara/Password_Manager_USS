@@ -40,6 +40,8 @@ pub enum ErrorCode {
     LimitReached,
     /// Feature not available on this platform.
     NotSupported,
+    /// The change weakens protection: repeat with the current master password.
+    PasswordRequired,
     /// Unexpected internal error (details are never exposed).
     Internal,
 }

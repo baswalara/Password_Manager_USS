@@ -57,16 +57,50 @@ fn browser_extension_copies_record_the_site() {
     create(&svc);
     let mut s = svc.settings().unwrap();
     s.extension_bridge_enabled = true;
-    svc.update_settings(&s).unwrap();
+    svc.update_settings(&s, Some(STRONG_PW)).unwrap();
     let id = svc.add(input("GitHub", "octocat", PASSWORD, "https://github.com")).unwrap();
     let origin = Origin::parse("https://github.com").unwrap();
     svc.bridge_approve(&origin).unwrap();
+    svc.bridge_approve_secret(&origin, &id).unwrap();
     svc.bridge_secret(&origin, &id, CopyField::Password).unwrap();
     let events = access_events(&svc);
     assert!(
         events.contains(&("secret_copied".into(), "GitHub · password · browser extension (https://github.com)".into())),
         "{events:?}"
     );
+}
+
+/// BUG-030 regression: someone at an unlocked vault cannot erase the record
+/// of a reveal by flooding the 200-entry log with cheap events.
+#[test]
+fn audit_log_cannot_be_flushed_with_routine_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path());
+    create(&svc);
+    let id = svc.add(input("Bank", "me", PASSWORD, "https://bank.example")).unwrap();
+    svc.reveal(&id, SecretField::Password).unwrap();
+    // 250 setting changes (stricter and back again, never needing a password
+    // for the stricter step) plus lock/unlock cycles.
+    for i in 0..250 {
+        let mut s = svc.settings().unwrap();
+        s.clipboard_clear_secs = if i % 2 == 0 { 10 } else { 20 };
+        svc.update_settings(&s, None).unwrap();
+    }
+    // More plain unlocks than the log holds: the oldest entries must give way,
+    // but routine ones first.
+    for _ in 0..(aegis_vault::model::MAX_EVENTS + 10) {
+        svc.lock();
+        svc.unlock(STRONG_PW).unwrap();
+    }
+    let events = svc.events().unwrap();
+    assert!(events.len() <= aegis_vault::model::MAX_EVENTS);
+    assert!(
+        access_events(&svc).contains(&("secret_revealed".into(), "Bank · password".into())),
+        "the reveal was flushed out of the audit log"
+    );
+    assert!(events.iter().any(|e| e.kind == "vault_created"));
+    // Rapid settings changes are merged instead of piling up.
+    assert!(events.iter().filter(|e| e.kind == "settings_changed").count() <= 2);
 }
 
 #[test]

@@ -7,6 +7,11 @@
 //! hint back too. The witness lives elsewhere (the app's config directory),
 //! so such a rollback is still detected. Like the guard, it *detects*; it
 //! cannot prevent a same-user attacker who rewrites both locations.
+//!
+//! It also keeps a copy of the failed-unlock counter (BUG-027), so resetting
+//! the guard file in the vault folder alone does not lift the brute-force
+//! delay, and it remembers whether its file was missing or unreadable when
+//! loaded, so the core can report a deleted witness (BUG-032).
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +25,9 @@ const MAX_WITNESS_FILE: usize = 4 * 1024;
 struct WitnessState {
     vault_id: String,
     generation: u64,
+    /// Mirror of the unlock guard's consecutive failure count.
+    #[serde(default)]
+    failures: u32,
 }
 
 /// File-backed generation witness.
@@ -27,17 +35,40 @@ struct WitnessState {
 pub struct GenerationWitness {
     path: PathBuf,
     state: Option<WitnessState>,
+    /// The file could not be read or parsed when loaded.
+    missing_on_load: bool,
 }
 
 impl GenerationWitness {
     /// Loads the witness at `path`; a missing or unreadable file means "no
-    /// history yet" (it is rebuilt on the next successful unlock).
+    /// history yet" (it is rebuilt on the next successful unlock), and
+    /// [`Self::was_missing`] reports it.
     pub fn load(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let state = read_bounded(&path, MAX_WITNESS_FILE)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<WitnessState>(&bytes).ok());
-        Self { path, state }
+        let missing_on_load = state.is_none();
+        Self { path, state, missing_on_load }
+    }
+
+    /// True if the witness file was missing or damaged when it was loaded.
+    pub fn was_missing(&self) -> bool {
+        self.missing_on_load
+    }
+
+    /// The mirrored failure count (0 if none recorded).
+    pub fn failures(&self) -> u32 {
+        self.state.as_ref().map_or(0, |s| s.failures)
+    }
+
+    /// Mirrors the guard's failure count.
+    pub fn note_failures(&mut self, failures: u32) {
+        let state = self.state.get_or_insert_with(WitnessState::default);
+        if state.failures != failures {
+            state.failures = failures;
+            self.persist();
+        }
     }
 
     /// Records the opened (or newly written) generation. Returns `true` if it
@@ -46,15 +77,19 @@ impl GenerationWitness {
         let rollback = self.state.as_ref().is_some_and(|s| s.vault_id == vault_id && generation < s.generation);
         let newer = self.state.as_ref().is_none_or(|s| s.vault_id != vault_id || generation > s.generation);
         if newer {
-            self.state = Some(WitnessState { vault_id: vault_id.to_owned(), generation });
+            let failures = self.failures();
+            self.state = Some(WitnessState { vault_id: vault_id.to_owned(), generation, failures });
             self.persist();
+            // The history is rebuilt now; a missing file is reported only once.
+            self.missing_on_load = false;
         }
         rollback
     }
 
     /// Starts a new history (new vault, restored backup).
     pub fn reset(&mut self, vault_id: &str, generation: u64) {
-        self.state = Some(WitnessState { vault_id: vault_id.to_owned(), generation });
+        self.state = Some(WitnessState { vault_id: vault_id.to_owned(), generation, failures: 0 });
+        self.missing_on_load = false;
         self.persist();
     }
 
@@ -90,6 +125,31 @@ mod tests {
         let mut w = GenerationWitness::load(&p);
         assert!(w.note("vault-a", 4), "older generation must be flagged after a restart");
         assert!(!w.note("vault-b", 1), "a different vault starts a new history");
+    }
+
+    #[test]
+    fn failure_count_is_mirrored_and_survives_generation_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("witness.json");
+        let mut w = GenerationWitness::load(&p);
+        assert!(w.was_missing());
+        w.note("vault-a", 3);
+        w.note_failures(7);
+        w.note("vault-a", 4);
+        let w = GenerationWitness::load(&p);
+        assert!(!w.was_missing());
+        assert_eq!(w.failures(), 7);
+    }
+
+    #[test]
+    fn old_witness_files_without_a_counter_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("witness.json");
+        std::fs::write(&p, br#"{"vault_id":"v","generation":5}"#).unwrap();
+        let mut w = GenerationWitness::load(&p);
+        assert!(!w.was_missing());
+        assert_eq!(w.failures(), 0);
+        assert!(w.note("v", 4));
     }
 
     #[test]

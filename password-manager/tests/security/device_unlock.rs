@@ -111,9 +111,60 @@ fn slots_can_be_removed_and_are_limited() {
         svc.add_device_unlock(&p, &format!("Key {i}"), STRONG_PW).unwrap();
     }
     assert!(matches!(svc.add_device_unlock(&p, "One too many", STRONG_PW), Err(CoreError::LimitReached)));
-    svc.remove_device_unlock(&slot).unwrap();
+    svc.remove_device_unlock(&slot, STRONG_PW).unwrap();
     svc.lock();
     assert_eq!(svc.device_unlock_info(&p).slots.len(), 3);
     assert!(matches!(svc.unlock_with_device(&p, &slot), Err(CoreError::NotFound)));
     let _ = p.kind();
+}
+
+/// BUG-031 regression: removing a device unlock needs the master password.
+#[test]
+fn removing_a_device_needs_the_master_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = SimulatedProvider::new();
+    let (svc, slot) = vault_with_device(dir.path(), &p);
+    assert!(matches!(svc.remove_device_unlock(&slot, "not-the-password"), Err(CoreError::WrongPassword { .. })));
+    assert_eq!(svc.device_unlock_info(&p).slots.len(), 1);
+    svc.remove_device_unlock(&slot, STRONG_PW).unwrap();
+    assert!(svc.device_unlock_info(&p).slots.is_empty());
+}
+
+/// BUG-028 regression: the "master password after restart / 72 h" rules are
+/// re-checked against the record inside the encrypted vault, so editing the
+/// (unauthenticated) unlock-guard file does not bypass them.
+#[test]
+fn editing_the_guard_file_does_not_bypass_device_unlock_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = SimulatedProvider::new();
+    let (svc, slot) = vault_with_device(dir.path(), &p);
+    svc.lock();
+    drop(svc);
+
+    let rebooted = BOOT + 3600;
+    let now = aegis_vault::now_unix();
+    let guard_path = aegis_vault::VaultStore::open(dir.path()).unwrap().guard_path();
+    let forge = |boot: i64, at: i64| {
+        let mut g: serde_json::Value = serde_json::from_slice(&std::fs::read(&guard_path).unwrap()).unwrap();
+        g["last_password_boot_epoch"] = boot.into();
+        g["last_password_unlock_at"] = at.into();
+        g["device_failures"] = 0.into();
+        std::fs::write(&guard_path, serde_json::to_vec(&g).unwrap()).unwrap();
+    };
+
+    // After a reboot: pretend the last password unlock happened in this boot.
+    forge(rebooted, now);
+    let svc = service(dir.path());
+    svc.set_boot_epoch(rebooted);
+    assert!(svc.device_unlock_info(&p).password_required_reason.is_none(), "the forged guard passes the pre-check");
+    assert!(matches!(
+        svc.unlock_with_device(&p, &slot),
+        Err(CoreError::DeviceUnlockDenied(aegis_auth::DeviceUnlockDenied::PasswordRequiredAfterRestart))
+    ));
+    assert!(!svc.is_unlocked());
+
+    // A real master-password unlock in this boot makes device unlock work again.
+    svc.unlock(STRONG_PW).unwrap();
+    svc.lock();
+    svc.unlock_with_device(&p, &slot).unwrap();
 }
