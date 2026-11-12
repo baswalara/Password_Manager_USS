@@ -1,0 +1,188 @@
+AEGIS VAULT - HOW TO RUN, USE AND TEST (Windows, D: drive copy)
+=================================================================
+
+PART 1 - EXACT STEPS TO RUN ON YOUR PC
+--------------------------------------
+Project copy that runs from D:  ->  D:\AegisVault
+(Original in OneDrive:  C:\Users\parsh\OneDrive\Desktop\USS\Password_Manager_USS)
+
+Already installed on this PC (nothing to install): Visual C++ Build Tools,
+WebView2, Rust (on D:\rust), Node.js.
+
+Step 1. Open PowerShell.
+
+Step 2. Set the low-memory / D: drive settings (needed because C: is almost
+        full and the page file is small - otherwise rustc can crash):
+
+    $env:TEMP = 'D:\rust\tmp'
+    $env:TMP = 'D:\rust\tmp'
+    $env:CARGO_BUILD_JOBS = '2'
+    $env:RUST_TEST_THREADS = '2'
+    $env:npm_config_cache = 'D:\rust\npm-cache'
+
+    (CARGO_HOME, RUSTUP_HOME and CARGO_TARGET_DIR are already set
+     permanently to D:\rust\... as user environment variables.)
+
+Step 3. Go to the project and start it in DEMO mode:
+
+    cd D:\AegisVault
+    cmd /c start.bat --demo
+
+    --demo  = throw-away vault in a temp folder. Your real vault is never
+              touched, and a fresh vault is created each time. Use this
+              for all testing.
+    (no flag)        = run against your real vault (dev build).
+    --build          = build the .exe installer (release-style build).
+    --deps-only      = only install dependencies.
+
+Step 4. Wait. First start compiles the Rust core (several minutes). Later
+        starts are fast. The Aegis Vault window opens by itself. Keep the
+        terminal open - closing it stops the app.
+
+Step 5. Create a vault (choose a master password; the app requires a strong
+        one - zxcvbn score >= 3) and you land on the Logins screen.
+
+To stop: close the Aegis Vault window, then Ctrl+C in the terminal.
+
+Fixes that were needed for Windows (already applied in D:\AegisVault and in
+the OneDrive copy):
+  1. scripts\start-windows.ps1 - rustup message on stderr was treated as a
+     fatal error in Windows PowerShell 5.1.
+  2. apps\extension\scripts\build.mjs - called node_modules\.bin\tsc, which
+     does not run on Windows; now runs typescript through node.
+  3. apps\desktop\scripts\build-sidecar.mjs - assumed target\ inside the
+     repo; now honours CARGO_TARGET_DIR (your D:\rust\target).
+Note: the browser-extension bridge registration step prints "not registered"
+for the same target-dir reason (scripts\install-native-host.ps1). The app
+works without it; only needed if you want to test the Chrome extension.
+
+Automated tests (no window needed):
+    cd D:\AegisVault\password-manager
+    cargo test --workspace                       (all tests; passed)
+    cargo test -p aegis-tests --test security    (security regression tests)
+Linux-only checks (NOT yet run anywhere): scripts/security-check.sh,
+scripts/run-e2e.sh, scripts/harden-vm.sh.
+
+
+PART 2 - WHAT EACH OPTION IN THE APP IS
+---------------------------------------
+Left sidebar:
+
+LOGINS
+  The list of saved accounts. Top: search box (Ctrl+F) and the "+" button to
+  add a login. Tabs: All, Favorites, Needs attention (weak, reused or old
+  passwords). Click a login to see details in the right panel: username,
+  password (hidden until revealed), URL, notes, TOTP code if set. You can
+  copy values (clipboard is cleared automatically after a short time),
+  edit, favourite, delete.
+  Settings also has "import from browser" (CSV).
+
+GENERATOR
+  Makes random passwords or passphrases. Change length and character types,
+  then copy or save it into a login.
+
+SECURITY
+  Security dashboard: counts of weak passwords, reused passwords, old
+  passwords, missing two-factor. Use it to see what "Needs attention".
+
+SETTINGS
+  Auto-lock time, clipboard clear time, device unlock (biometric / security
+  key; in debug builds a simulated biometric exists), browser-extension
+  bridge approval, import/export (encrypted backup), change master password,
+  and "environment warnings" (shows if the OS weakens protection: swap,
+  debugger, no memory lock...).
+
+AUTO-LOCK IN 4:51 (bottom left)
+  Countdown to automatic lock after inactivity (uses OS idle time).
+
+LOCK NOW
+  Locks the vault immediately; you must enter the master password again.
+
+Status under the name ("Unlocked" in green) shows the lock state.
+
+
+PART 3 - HOW TO CHECK FOR GLITCHES AND CRASHES
+----------------------------------------------
+Use --demo mode. For each item note: what you did, what you expected, what
+happened. Screenshot anything odd. Also watch the terminal for Rust panics
+or errors while you click.
+
+ A. Basics
+   1. Add a login with all fields; edit it; favourite it; delete it.
+   2. Add 50+ logins (or import a CSV) - check search speed and scrolling.
+   3. Very long text, emoji, non-English text, quotes and < > & characters
+      in every field.
+   4. Empty fields, only spaces, a 10,000-character note.
+ B. Lock / unlock
+   5. Lock now -> unlock with the right password.
+   6. Wrong password 5-6 times -> expect growing delay (throttling).
+      Close the app during a delay and reopen: the delay must still apply.
+   7. Let auto-lock run out; set a short auto-lock in Settings and verify.
+   8. Lock the Windows screen (Win+L) and sleep the PC -> vault should lock.
+ C. Generator
+   9. Min and max length, every option off/on, generate 100 times quickly.
+ D. Settings and re-authentication
+  10. Try to weaken a protection (longer auto-lock, turn off a safeguard).
+      Expect: it asks for the master password again.
+  11. Change master password; lock and unlock with the new one.
+  12. Export a backup, delete a login, import the backup - data returns.
+  13. Import a broken / huge / malformed CSV - expect a clean error, no crash.
+ E. Robustness
+  14. Open two copies of the app at once.
+  15. Kill the app (Task Manager) in the middle of saving, reopen - vault
+      must still open (no corruption).
+  16. Resize window, minimise, Alt+Tab while unlocked.
+  17. Clipboard: copy a password, wait for it to clear.
+ F. Extension (optional, needs the native-host step above)
+  18. Load apps\extension\dist as an unpacked extension in Chrome; each new
+      site/connection should need your approval in the app.
+
+
+PART 4 - CAN IT BE EXPLOITED? (honest answer from the project's own docs)
+------------------------------------------------------------------------
+This is your own course project and the plan is peer testing on a VM, so the
+useful question is "what can a tester on the same machine realistically try,
+and what should the app resist?". Source: docs\security\known-limitations.md,
+threat-model.md and bug-register.md (BUG-025..043 are the fixes from the
+last audit).
+
+Things the app is designed to resist (try them; they should FAIL):
+  - Guessing the master password through the app: throttled, and deleting
+    or corrupting unlock-guard.json applies the MAXIMUM delay.
+  - Editing settings / vault files to weaken protection without the master
+    password.
+  - Opening the vault with a tampered or rolled-back file: rollback is
+    detected and reported.
+  - A website or extension talking to the vault without your approval
+    (two-level bridge approval).
+  - Debugging/injecting into the release build (launch guard refuses when
+    traced, strips code-loading env variables).
+
+Things that CAN still work against it (documented, deliberate limits):
+  - Offline guessing: anyone who copies vault.enc can guess offline at about
+    0.8 s per guess (Argon2id). Only a strong master password protects this.
+  - Someone who can write BOTH the vault folder and the witness file can
+    roll the attempt counter back to zero.
+  - Same-user malware, root/admin, kernel malware or a keylogger can read
+    the password as you type it or read process memory (out of scope).
+  - Clipboard: any program of yours can read it while a secret is on it.
+  - Decrypted entries are normal heap memory and can reach swap/hibernation.
+  - The webview holds revealed secrets as JavaScript strings until GC.
+  - The Windows process ACL is not a hard boundary against the same user.
+  - DEV build only: web inspector enabled, UI from the Vite server on
+    127.0.0.1:1420, and debug variables (AEGIS_VAULT_DATA_DIR,
+    AEGIS_SIMULATED_BIOMETRIC) are honoured. Testers should NOT be given
+    the dev build - use the release build (start.bat --build, install the
+    .exe).
+
+Not yet audited deeply (most likely places for undiscovered bugs):
+  crates/winsys unsafe code, fido2, the React screens.
+Not yet verified on a real Linux VM: launch guard re-exec, harden-vm.sh.
+
+Bottom line: the app is not "unexploitable" - no password manager is. It
+should hold against casual same-user tampering and in-app guessing, but a
+determined attacker with full control of the machine or a copy of the vault
+file plus time will always be limited only by master-password strength.
+
+Only test this on your own machine / the agreed VM, with your team's
+permission.
