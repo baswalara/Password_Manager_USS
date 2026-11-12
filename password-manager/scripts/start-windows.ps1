@@ -98,7 +98,7 @@ if ($rustVersion -lt $MinRust) {
     & rustup default stable-msvc
     $rustVersion = [version](((& rustc --version) -split ' ')[1] -replace '-.*$', '')
 }
-& rustup target add x86_64-pc-windows-msvc *> $null
+$prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; & rustup target add x86_64-pc-windows-msvc *> $null; $ErrorActionPreference = $prevEap
 Ok "rustc $rustVersion"
 
 # --- 4. Node.js --------------------------------------------------------------
