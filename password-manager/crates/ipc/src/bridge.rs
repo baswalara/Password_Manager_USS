@@ -28,6 +28,9 @@ pub const MAX_MATCHES: usize = 50;
 pub const PROTOCOL_VERSION: u8 = 1;
 /// Chrome extension id, pinned by the public key in the extension manifest.
 pub const EXTENSION_ID: &str = "kkgaonpmmpjopbglpcdheefnpmcclbbd";
+/// Firefox add-on id, pinned by `browser_specific_settings.gecko.id` in the
+/// Firefox extension manifest and by `allowed_extensions` in the host manifest.
+pub const FIREFOX_EXTENSION_ID: &str = "aegis-vault@aegis-vault.local";
 /// Native messaging host name registered with the browser.
 pub const NATIVE_HOST_NAME: &str = "com.aegis_vault.bridge";
 /// File name of the native host binary (installed next to the desktop app),
@@ -57,9 +60,22 @@ pub fn pipe_name(user_sid: &str) -> Option<String> {
     well_formed.then(|| format!(r"\\.\pipe\aegis-vault-bridge-{user_sid}"))
 }
 
-/// The only caller origin the native host accepts.
+/// The only Chrome caller origin the native host accepts.
 pub fn allowed_caller_origin() -> String {
     format!("chrome-extension://{EXTENSION_ID}/")
+}
+
+/// Whether the browser that started the native host named the pinned
+/// extension. `args` are the process arguments after the program name:
+/// * Chrome, Edge, Brave: `<caller origin> [--parent-window=<handle>]`;
+/// * Firefox: `<path of the host manifest> <add-on id>`.
+///
+/// The browser already enforces `allowed_origins` / `allowed_extensions` in
+/// the host manifest; this is a second, independent check inside the host.
+pub fn caller_is_allowed<S: AsRef<str>>(args: &[S]) -> bool {
+    let chrome = args.first().is_some_and(|a| a.as_ref() == allowed_caller_origin());
+    let firefox = args.len() >= 2 && args.iter().skip(1).any(|a| a.as_ref() == FIREFOX_EXTENSION_ID);
+    chrome || firefox
 }
 
 /// Location of the desktop app's bridge socket: a per-user, owner-only
@@ -308,6 +324,29 @@ mod tests {
         }
         let huge = format!(r#"{{"type":"LIST_MATCHES","origin":"https://{}.com"}}"#, "a".repeat(MAX_REQUEST_BYTES));
         assert_eq!(ExtensionRequest::parse(huge.as_bytes()).unwrap_err(), BridgeErrorCode::Invalid);
+    }
+
+    #[test]
+    fn caller_check_accepts_only_the_pinned_extensions() {
+        let chrome = allowed_caller_origin();
+        assert!(caller_is_allowed(&[chrome.as_str()]));
+        assert!(caller_is_allowed(&[chrome.as_str(), "--parent-window=1234"]));
+        let manifest = "/home/u/.mozilla/native-messaging-hosts/com.aegis_vault.bridge.json";
+        assert!(caller_is_allowed(&[manifest, FIREFOX_EXTENSION_ID]));
+        assert!(caller_is_allowed(&[
+            r"C:\Users\u\AegisVault\firefox\com.aegis_vault.bridge.json",
+            FIREFOX_EXTENSION_ID
+        ]));
+
+        let none: [&str; 0] = [];
+        assert!(!caller_is_allowed(&none));
+        assert!(!caller_is_allowed(&[""]));
+        assert!(!caller_is_allowed(&["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]));
+        assert!(!caller_is_allowed(&["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", chrome.as_str()]));
+        assert!(!caller_is_allowed(&[FIREFOX_EXTENSION_ID])); // id without a manifest path
+        assert!(!caller_is_allowed(&[manifest, "other@example.com"]));
+        assert!(!caller_is_allowed(&[manifest, "aegis-vault@aegis-vault.local.evil"]));
+        assert!(!caller_is_allowed(&[manifest]));
     }
 
     #[test]

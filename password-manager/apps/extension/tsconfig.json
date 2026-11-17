@@ -10,7 +10,7 @@
     "noUnusedParameters": true,
     "noImplicitReturns": true,
     "noUncheckedIndexedAccess": true,
-    "outDir": "dist",
+    "outDir": ".build",
     "rootDir": "src",
     "skipLibCheck": true
   },

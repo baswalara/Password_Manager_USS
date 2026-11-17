@@ -1,48 +1,41 @@
-// Aegis Vault browser extension popup.
+// Aegis Vault browser extension popup (Chrome, Edge, Brave, Firefox).
 //
 // Security design:
-// * No content scripts, no host permissions, no background page: web pages
-//   have no channel to this extension at all. It only runs when the user
-//   clicks the toolbar button (activeTab grants the current tab's URL then).
-// * The page origin is taken from the browser (chrome.tabs), never from page
+// * No content scripts and no host permissions: web pages have no channel to
+//   this extension. It only acts when the user clicks the toolbar button
+//   (activeTab grants the current tab's URL at that moment).
+// * The page origin is taken from the browser (tabs API), never from page
 //   content, and only https pages (or http on localhost) are served.
-// * The extension never sees or stores a password: "Copy" asks the desktop
-//   app (via the native host) to place the value on the OS clipboard itself,
-//   after the user approved this site in the desktop app.
-// * Nothing is persisted (no chrome.storage, no localStorage).
+// * The extension never sees or stores a password: "Copy" asks the desktop app
+//   (via the background worker and the native host) to place the value on the
+//   OS clipboard itself, after the user approved this site in the desktop app.
+// * Nothing is persisted (no storage APIs).
 // * All text from the vault is rendered with textContent, never innerHTML.
 
-const HOST = 'com.aegis_vault.bridge';
+import {
+  describe,
+  normalizeOrigin,
+  type BridgeMatch,
+  type CopyField,
+  type CopyOutcome,
+  type ErrorCode,
+  type LockOutcome,
+  type Lookup,
+  type PopupRequest,
+} from './shared.js';
 
-type CopyField = 'username' | 'password' | 'totp';
-
-interface BridgeMatch {
-  id: string;
-  title: string;
-  username: string;
-  has_totp: boolean;
-}
-
-type BridgeResult =
-  | { kind: 'pong'; version: number }
-  | { kind: 'status'; locked: boolean }
-  | { kind: 'matches'; matches: BridgeMatch[] }
-  | { kind: 'copied'; clears_in_secs: number }
-  | { kind: 'locked' };
-
-type BridgeResponse = { status: 'ok'; result: BridgeResult } | { status: 'error'; code: string; message: string };
-
-type HostRequest =
-  | { type: 'PING' }
-  | { type: 'STATUS' }
-  | { type: 'LOCK' }
-  | { type: 'LIST_MATCHES'; origin: string }
-  | { type: 'COPY_FIELD'; origin: string; id: string; field: CopyField };
+const api: typeof chrome = (globalThis as { browser?: typeof chrome }).browser ?? chrome;
 
 const content = document.getElementById('content') as HTMLElement;
+const statusEl = document.getElementById('status') as HTMLElement;
 const originEl = document.getElementById('origin') as HTMLElement;
 const siteEl = document.getElementById('site') as HTMLElement;
 const lockBtn = document.getElementById('lock') as HTMLButtonElement;
+const refreshBtn = document.getElementById('refresh') as HTMLButtonElement;
+
+let origin = '';
+let tabId: number | undefined;
+let clipboardTimer: number | undefined;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -51,69 +44,104 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 }
 
+type Tone = 'info' | 'error' | 'warn' | 'ok';
+
+function message(text: string, tone: Tone = 'info'): HTMLParagraphElement {
+  return el('p', `message ${tone === 'info' ? '' : tone}`.trim(), text);
+}
+
 function show(...nodes: Node[]): void {
   content.replaceChildren(...nodes);
 }
 
-function message(text: string, kind: 'info' | 'error' | 'warn' | 'ok' = 'info'): HTMLParagraphElement {
-  return el('p', `message ${kind === 'info' ? '' : kind}`.trim(), text);
+function setStatus(text: string, tone: Tone = 'info'): void {
+  statusEl.textContent = text;
+  statusEl.className = `status ${tone === 'info' ? '' : tone}`.trim();
 }
 
-async function send(request: HostRequest): Promise<BridgeResponse> {
+/** Sends a request to the background worker, which owns all native-host traffic. */
+async function ask<T>(request: PopupRequest): Promise<T | null> {
   try {
-    const response = (await chrome.runtime.sendNativeMessage(HOST, request)) as BridgeResponse | undefined;
-    if (!response || typeof response !== 'object' || !('status' in response)) {
-      return { status: 'error', code: 'internal', message: 'Unexpected reply from Aegis Vault.' };
-    }
-    return response;
-  } catch {
-    return {
-      status: 'error',
-      code: 'not_installed',
-      message:
-        'Could not reach Aegis Vault. Make sure the desktop app is running and the browser bridge is installed (scripts/install-native-host.sh on Linux, scripts\\install-native-host.ps1 on Windows).',
-    };
-  }
-}
-
-/** Returns the canonical origin of the active tab, or null if it is not eligible. */
-async function activeOrigin(): Promise<string | null> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.url) return null;
-  let url: URL;
-  try {
-    url = new URL(tab.url);
+    const reply: unknown = await api.runtime.sendMessage(request);
+    return (reply ?? null) as T | null;
   } catch {
     return null;
   }
-  const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
-  if (url.username || url.password) return null;
-  if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url.origin;
-  return null;
 }
 
-async function copy(origin: string, match: BridgeMatch, field: CopyField, button: HTMLButtonElement): Promise<void> {
-  button.disabled = true;
-  const label = button.textContent;
-  button.textContent = 'Waiting…';
-  const r = await send({ type: 'COPY_FIELD', origin, id: match.id, field });
-  button.disabled = false;
-  button.textContent = label;
-  if (r.status === 'ok' && r.result.kind === 'copied') {
-    const what = field === 'password' ? 'Password' : field === 'username' ? 'Username' : 'Code';
-    show(message(`${what} copied. Paste it into the page – the clipboard clears in ${r.result.clears_in_secs}s.`, 'ok'));
-    window.setTimeout(() => window.close(), 1500);
-  } else if (r.status === 'error') {
-    show(message(r.message, 'error'));
+function showFailure(code: ErrorCode, text: string = describe(code)): void {
+  lockBtn.hidden = true;
+  const retry = el('button', 'primary', 'Try again');
+  retry.type = 'button';
+  retry.addEventListener('click', () => void load(true));
+  const tone: Tone = code === 'denied' || code === 'locked' || code === 'disabled' ? 'warn' : 'error';
+  const actions = el('div', 'actions');
+  actions.append(retry);
+  show(message(text, tone), actions);
+  retry.focus();
+}
+
+// --- Copy ----------------------------------------------------------------------
+
+const FIELD_LABEL: Record<CopyField, string> = { username: 'Username', password: 'Password', totp: '2FA code' };
+
+function showCopied(field: CopyField, title: string, secs: number): void {
+  window.clearInterval(clipboardTimer);
+  let left = secs;
+  const paint = (): void => {
+    if (secs === 0) setStatus(`${FIELD_LABEL[field]} for ${title} copied. Paste it now (Ctrl+V / ⌘V).`, 'ok');
+    else if (left > 0) setStatus(`${FIELD_LABEL[field]} for ${title} copied. Paste it now (Ctrl+V / ⌘V) – the clipboard clears in ${left}s.`, 'ok');
+    else setStatus('Clipboard cleared.');
+  };
+  paint();
+  if (secs > 0) {
+    clipboardTimer = window.setInterval(() => {
+      left -= 1;
+      paint();
+      if (left <= 0) window.clearInterval(clipboardTimer);
+    }, 1000);
   }
 }
 
-function renderMatches(origin: string, matches: BridgeMatch[]): void {
-  if (matches.length === 0) {
-    show(message('No saved login matches this exact site.'), message('Add one in the Aegis Vault app with this website address.'));
+async function copy(match: BridgeMatch, field: CopyField, button: HTMLButtonElement): Promise<void> {
+  const label = button.textContent ?? '';
+  button.disabled = true;
+  button.textContent = 'Copying…';
+  setStatus('');
+  const outcome = await ask<CopyOutcome>({ type: 'copy', origin, id: match.id, field, ...(tabId !== undefined && { tabId }) });
+  button.disabled = false;
+
+  if (outcome?.ok) {
+    button.textContent = 'Copied ✓';
+    window.setTimeout(() => (button.textContent = label), 1500);
+    showCopied(field, match.title, outcome.clearsInSecs);
     return;
   }
-  const nodes = matches.map((m) => {
+  button.textContent = label;
+  const code: ErrorCode = outcome ? outcome.code : 'internal';
+  const text = outcome ? outcome.message : describe('internal');
+  if (code === 'not_found') {
+    void load(true);
+  } else if (code === 'denied' || code === 'rate_limited' || code === 'internal' || code === 'invalid') {
+    setStatus(text, code === 'denied' ? 'warn' : 'error'); // keep the list so the user can retry
+  } else {
+    showFailure(code, text);
+  }
+}
+
+// --- Rendering --------------------------------------------------------------------
+
+function renderMatches(matches: BridgeMatch[]): void {
+  lockBtn.hidden = false;
+  if (matches.length === 0) {
+    show(
+      message('No saved login matches this exact site.'),
+      message('In the Aegis Vault app, add a login whose website address is exactly ' + origin + ' – then press Refresh.'),
+    );
+    return;
+  }
+  let firstPrimary: HTMLButtonElement | undefined;
+  const cards = matches.map((m) => {
     const card = el('div', 'login');
     card.append(el('div', 'title', m.title), el('div', 'user', m.username || '(no username)'));
     const actions = el('div', 'actions');
@@ -126,51 +154,90 @@ function renderMatches(origin: string, matches: BridgeMatch[]): void {
       if (!enabled) continue;
       const b = el('button', field === 'password' ? 'primary' : '', text);
       b.type = 'button';
-      b.addEventListener('click', () => void copy(origin, m, field, b));
+      b.addEventListener('click', () => void copy(m, field, b));
       actions.append(b);
+      if (field === 'password' && !firstPrimary) firstPrimary = b;
     }
     card.append(actions);
     return card;
   });
-  show(...nodes);
+  show(...cards);
+  firstPrimary?.focus();
+}
+
+function render(result: Lookup | null): void {
+  if (!result) {
+    showFailure('internal');
+  } else if (result.kind === 'matches') {
+    renderMatches(result.matches);
+  } else if (result.kind === 'failed') {
+    showFailure(result.code, result.message);
+  } else {
+    showWaiting();
+  }
+}
+
+function showWaiting(): void {
+  show(
+    message('Waiting for your approval in the Aegis Vault window…'),
+    message(
+      'Choose “Allow until the vault locks”. If this popup closes while you do, just click the Aegis Vault ' +
+        'toolbar icon again – your answer is remembered.',
+    ),
+  );
+}
+
+async function load(force: boolean): Promise<void> {
+  window.clearInterval(clipboardTimer);
+  setStatus('');
+  refreshBtn.disabled = true;
+  try {
+    const known = await ask<Lookup | null>({ type: 'state', origin });
+    if (!force && known?.kind === 'matches') {
+      renderMatches(known.matches);
+      return;
+    }
+    if (known?.kind === 'pending') showWaiting();
+    else show(message('Contacting Aegis Vault…'));
+    // If the desktop app asks for approval this takes a while: say so.
+    const hint = window.setTimeout(showWaiting, 1200);
+    const result = await ask<Lookup>({ type: 'lookup', origin, force, ...(tabId !== undefined && { tabId }) });
+    window.clearTimeout(hint);
+    render(result);
+  } finally {
+    refreshBtn.disabled = false;
+  }
 }
 
 async function main(): Promise<void> {
-  const origin = await activeOrigin();
-  if (!origin) {
-    show(message('Aegis Vault only offers logins on secure (https) web pages.', 'warn'));
+  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+  const eligible = normalizeOrigin(tab?.url);
+  if (!eligible) {
+    show(
+      message('Aegis Vault only offers logins on secure (https) web pages.', 'warn'),
+      message('Open the site you want to log in to, then click the Aegis Vault icon again.'),
+    );
     return;
   }
+  origin = eligible;
+  tabId = tab?.id;
   siteEl.hidden = false;
+  refreshBtn.hidden = false;
   originEl.textContent = origin;
-
-  show(message('Contacting Aegis Vault…'));
-  const status = await send({ type: 'STATUS' });
-  if (status.status === 'error') {
-    show(message(status.message, 'error'));
-    return;
-  }
-  if (status.result.kind === 'status' && status.result.locked) {
-    show(message('Your vault is locked.', 'warn'), message('Unlock it in the Aegis Vault desktop app, then open this popup again.'));
-    return;
-  }
-  lockBtn.hidden = false;
-  show(
-    message('Waiting for approval in the Aegis Vault window…'),
-    message('The first time you use a site after unlocking, confirm it in the desktop app. If this popup closes meanwhile, click the Aegis Vault button again after allowing.'),
-  );
-  const list = await send({ type: 'LIST_MATCHES', origin });
-  if (list.status === 'ok' && list.result.kind === 'matches') {
-    renderMatches(origin, list.result.matches);
-  } else if (list.status === 'error') {
-    show(message(list.message, list.code === 'denied' ? 'warn' : 'error'));
-  }
+  await load(false);
 }
 
+refreshBtn.addEventListener('click', () => void load(true));
+
 lockBtn.addEventListener('click', () => {
-  void send({ type: 'LOCK' }).then(() => {
+  lockBtn.disabled = true;
+  void ask<LockOutcome>({ type: 'lock' }).then((outcome) => {
+    lockBtn.disabled = false;
     lockBtn.hidden = true;
-    show(message('Vault locked.', 'ok'));
+    window.clearInterval(clipboardTimer);
+    setStatus('');
+    if (outcome?.ok) show(message('Vault locked.', 'ok'));
+    else showFailure(outcome ? outcome.code : 'internal', outcome?.message);
   });
 });
 

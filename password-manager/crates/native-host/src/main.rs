@@ -1,12 +1,14 @@
-//! `aegis-native-host` – Chrome Native Messaging host for Aegis Vault.
+//! `aegis-native-host` – Native Messaging host (Chrome, Edge, Brave, Firefox)
+//! for Aegis Vault.
 //!
-//! Chrome starts this process when the Aegis Vault extension calls
-//! `chrome.runtime.sendNativeMessage`. It is deliberately tiny and holds no
+//! The browser starts this process when the Aegis Vault extension calls
+//! `runtime.sendNativeMessage` / `runtime.connectNative`. It is deliberately tiny and holds no
 //! secrets and no vault access of its own:
 //!
-//! 1. Refuses to run for any caller other than the pinned extension id
-//!    (Chrome passes the caller origin as the first argument; the browser
-//!    also enforces `allowed_origins` in the host manifest).
+//! 1. Refuses to run for any caller other than the pinned extension
+//!    (Chrome passes the caller origin as the first argument, Firefox passes
+//!    the host manifest path and the add-on id; the browser also enforces
+//!    `allowed_origins` / `allowed_extensions` in the host manifest).
 //! 2. Reads length-prefixed messages (max 16 KiB each) from stdin.
 //! 3. Parses them into the closed [`ExtensionRequest`] enum (unknown commands
 //!    or fields are rejected) and validates origins and ids.
@@ -24,20 +26,20 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::time::Duration;
 
 use aegis_ipc::bridge::{
-    allowed_caller_origin, BridgeErrorCode, BridgeResponse, ExtensionRequest, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
+    caller_is_allowed, BridgeErrorCode, BridgeResponse, ExtensionRequest, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
 };
 
 /// How long to wait for the desktop app (it may be waiting for the user to approve).
 const DESKTOP_TIMEOUT: Duration = Duration::from_secs(75);
 
 fn main() {
-    let caller = std::env::args().nth(1).unwrap_or_default();
+    let caller_args: Vec<String> = std::env::args().skip(1).collect();
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = io::stdout();
     let mut out = stdout.lock();
 
-    if caller != allowed_caller_origin() {
+    if !caller_is_allowed(&caller_args) {
         let _ = write_message(&mut out, &BridgeResponse::error(BridgeErrorCode::Invalid));
         std::process::exit(1);
     }
