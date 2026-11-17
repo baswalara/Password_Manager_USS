@@ -1,0 +1,23 @@
+[package]
+name = "aegis-native-host"
+description = "Chrome Native Messaging host: validates extension requests and relays an allowlisted subset to the desktop app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "aegis-native-host"
+path = "src/main.rs"
+
+[dependencies]
+aegis-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+aegis-winsys.workspace = true

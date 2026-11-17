@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-imported-csv"
+description = "Enables the delete_imported_csv command without any pre-configured scope."
+commands.allow = ["delete_imported_csv"]
+
+[[permission]]
+identifier = "deny-delete-imported-csv"
+description = "Denies the delete_imported_csv command without any pre-configured scope."
+commands.deny = ["delete_imported_csv"]

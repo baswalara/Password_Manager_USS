@@ -1,0 +1,24 @@
+[package]
+name = "aegis-core"
+description = "Vault service: lock state machine, CRUD, rekeying, backups and import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aegis-crypto.workspace = true
+aegis-vault.workspace = true
+aegis-auth.workspace = true
+aegis-password.workspace = true
+aegis-totp.workspace = true
+aegis-backup.workspace = true
+aegis-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

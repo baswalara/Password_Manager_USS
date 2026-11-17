@@ -1,0 +1,33 @@
+[package]
+name = "aegis-tests"
+description = "Cross-crate integration and adversarial security test suite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "support.rs"
+
+[[test]]
+name = "security"
+path = "security/main.rs"
+
+[[test]]
+name = "integration"
+path = "integration/main.rs"
+
+[dependencies]
+aegis-crypto.workspace = true
+aegis-vault.workspace = true
+aegis-auth.workspace = true
+aegis-password.workspace = true
+aegis-totp.workspace = true
+aegis-backup.workspace = true
+aegis-ipc.workspace = true
+aegis-core.workspace = true
+aegis-clipboard.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+proptest.workspace = true

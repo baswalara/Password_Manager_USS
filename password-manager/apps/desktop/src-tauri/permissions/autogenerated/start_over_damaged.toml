@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-over-damaged"
+description = "Enables the start_over_damaged command without any pre-configured scope."
+commands.allow = ["start_over_damaged"]
+
+[[permission]]
+identifier = "deny-start-over-damaged"
+description = "Denies the start_over_damaged command without any pre-configured scope."
+commands.deny = ["start_over_damaged"]

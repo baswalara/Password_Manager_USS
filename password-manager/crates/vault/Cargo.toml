@@ -1,0 +1,21 @@
+[package]
+name = "aegis-vault"
+description = "Versioned encrypted vault format, data model, validation and crash-safe storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aegis-crypto.workspace = true
+aegis-totp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+data-encoding.workspace = true
+url.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,11 @@
+# cargo-audit configuration. Every ignored advisory needs a written justification
+# and is listed in docs/security/security-test-report.md ("Accepted dependency advisories").
+[advisories]
+ignore = [
+  # proc-macro-error 1.0.4 is unmaintained. Build-time procedural macro only (no
+  # runtime code), pulled in by glib-macros <- gtk 0.18 <- muda <- tauri on Linux.
+  "RUSTSEC-2024-0370",
+  # glib 0.18.5: unsound Iterator impls for glib::VariantStrIter. Aegis Vault never
+  # uses glib directly (only via Tauri's GTK stack) and never touches VariantStrIter.
+  "RUSTSEC-2024-0429",
+]
