@@ -42,3 +42,8 @@ password-manager/apps/extension/.build/
 *.AppImage
 *.dmg
 *.msi
+
+# Archives made by ./start.sh --reset, and the vault inside an unzipped one
+/vault-resets/
+/saved-vault/
+/saved-vault.rollback-witness.json

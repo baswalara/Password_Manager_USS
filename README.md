@@ -339,6 +339,27 @@ To try things without touching your real vault (debug builds only):
 ./start.sh --demo
 ```
 
+### Forgot the master password and lost the recovery key? (Linux / macOS)
+
+If you still have the recovery key, use **Forgot your master password?** on the lock screen
+instead. Otherwise, close Aegis Vault and run:
+
+```bash
+./start.sh --reset
+```
+
+After you type `RESET` to confirm, it:
+
+1. saves the app's source and your current vault (still encrypted) as
+   `vault-resets/aegis-vault-before-reset-<date-time>.zip`, and checks the zip;
+2. removes the vault from this computer;
+3. starts the app with the **Create your vault** screen.
+
+To go back to the old vault later, unzip that file and run `./start.sh` inside the unzipped
+folder. That copy opens the vault from its own `saved-vault/` folder and never touches the vault
+on this computer (see `README-RESTORE.txt` inside the zip). The zip is not a way around the
+encryption: the old vault still opens only with its master password or recovery key.
+
 ## Build the installable app
 
 ```bash
