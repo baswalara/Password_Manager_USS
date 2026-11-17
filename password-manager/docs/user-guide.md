@@ -4,12 +4,17 @@ Aegis Vault is a **password manager**: it keeps all your logins in a single, str
 file **on your own computer**. Nothing is ever uploaded to the internet or a cloud server. You
 protect everything with one **master password**; Aegis Vault does the rest.
 
-This guide is for a first-time user who has just received one of the installer files:
+This guide is for a first-time user. Download the installer for your system from the link below,
+then follow the matching install section:
 
-| You are on | Installer file |
-|------------|----------------|
-| Linux (Ubuntu/Debian) | `Aegis Vault_1.0.0_amd64.deb` |
-| Windows 10 / 11 | `Aegis Vault_1.0.0_x64-setup.exe` |
+| You are on | Installer file | Download |
+|------------|----------------|----------|
+| Linux (Ubuntu/Debian) | `Aegis Vault_1.0.0_amd64.deb` | **[Download for Linux](REPLACE-WITH-LINUX-GOOGLE-DRIVE-LINK)** |
+| Windows 10 / 11 | `Aegis Vault_1.0.0_x64-setup.exe` | **[Download for Windows](REPLACE-WITH-WINDOWS-GOOGLE-DRIVE-LINK)** |
+
+> On Google Drive, click **Download** (Drive may warn it "can't scan this file for viruses"
+> because it is a program — that is normal; click **Download anyway**). The file usually lands in
+> your **Downloads** folder.
 
 It covers **installing**, **finding your way around**, and **every feature in detail**.
 
@@ -44,12 +49,17 @@ It covers **installing**, **finding your way around**, and **every feature in de
 
 ## 1. Install on Linux
 
-You have the file **`Aegis Vault_1.0.0_amd64.deb`**.
+**Download:** get **`Aegis Vault_1.0.0_amd64.deb`** from the Linux link —
+**[Download for Linux](REPLACE-WITH-LINUX-GOOGLE-DRIVE-LINK)**. It lands in your **Downloads**
+folder.
 
 ### Easiest: the terminal
 
-Open a terminal in the folder that contains the file (for most people that is the Desktop) and
-run:
+Open a terminal in the folder that contains the downloaded file (usually `~/Downloads`) and run:
+
+```bash
+cd ~/Downloads
+```
 
 ```bash
 sudo apt install "./Aegis Vault_1.0.0_amd64.deb"
@@ -83,7 +93,9 @@ Your vault file is **not** removed by uninstalling — see [section 16](#16-wher
 
 ## 2. Install on Windows
 
-You have the file **`Aegis Vault_1.0.0_x64-setup.exe`**.
+**Download:** get **`Aegis Vault_1.0.0_x64-setup.exe`** from the Windows link —
+**[Download for Windows](REPLACE-WITH-WINDOWS-GOOGLE-DRIVE-LINK)**. It lands in your **Downloads**
+folder.
 
 1. **Double-click** `Aegis Vault_1.0.0_x64-setup.exe`.
 2. **Windows SmartScreen may warn you** ("Windows protected your PC"). This appears because the
