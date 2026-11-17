@@ -19,9 +19,11 @@
 #   .\scripts\install-native-host.ps1                 # auto-detect the app
 #   .\scripts\install-native-host.ps1 -App PATH       # app executable to pair with
 #   .\scripts\install-native-host.ps1 -Uninstall      # remove the registrations
+#   .\scripts\install-native-host.ps1 -Quiet          # no "next steps" text (used by start.bat)
 param(
     [string]$App = '',
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Quiet
 )
 $ErrorActionPreference = 'Stop'
 
@@ -64,19 +66,23 @@ if (-not $App) {
     )
     $App = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
-if (-not $App -or -not (Test-Path $App)) {
+if (-not $App) {
     Write-Host 'Could not find aegis-vault.exe. Install or build the app first (start.bat), or pass -App PATH.' -ForegroundColor Red
     exit 1
 }
-$App = (Resolve-Path $App).Path
+# An explicit -App may point at a build that does not exist yet (start.bat
+# registers the bridge before the first development build).
+$App = [IO.Path]::GetFullPath($App)
 $AppDir = Split-Path -Parent $App
+New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
 $HostBin = Join-Path $AppDir 'aegis-native-host.exe'
 
 if (-not (Test-Path $HostBin)) {
     Write-Host 'Building the native host...'
     Push-Location $Root
     try { & cargo build --release -p aegis-native-host; if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' } } finally { Pop-Location }
-    Copy-Item (Join-Path $Root 'target\release\aegis-native-host.exe') $HostBin
+    $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root 'target' }
+    Copy-Item (Join-Path $TargetDir 'release\aegis-native-host.exe') $HostBin
 }
 
 New-Item -ItemType Directory -Force -Path $ManifestDir | Out-Null
@@ -114,6 +120,7 @@ Write-Host "Native host:              $HostBin"
 Write-Host "Paired with app:          $App"
 Write-Host "Allowed Chrome extension: $ExtensionId"
 Write-Host "Allowed Firefox add-on:   $FirefoxId"
+if ($Quiet) { exit 0 }
 Write-Host ''
 Write-Host 'Build the extension first: npm --prefix apps\extension install; npm --prefix apps\extension run build'
 Write-Host ''

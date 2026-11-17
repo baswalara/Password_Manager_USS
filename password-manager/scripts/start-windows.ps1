@@ -130,7 +130,7 @@ Npm-Ci $Desktop
 Npm-Ci $Extension
 Push-Location $Extension
 try { & npm run --silent build; if ($LASTEXITCODE -ne 0) { Fail 'extension build failed' } } finally { Pop-Location }
-Ok 'browser extension built: password-manager\apps\extension\dist'
+Ok 'browser extension built: password-manager\apps\extension\dist\chrome and dist\firefox'
 
 # --- 6. Run or build ----------------------------------------------------------
 switch ($Mode) {
@@ -148,7 +148,7 @@ switch ($Mode) {
         Write-Host '    Then point the browser extension at the installed app: password-manager\scripts\install-native-host.ps1'
     }
     'run' {
-        Step 'Browser extension bridge (Chrome, Edge, Brave)'
+        Step 'Browser extension bridge (Chrome, Edge, Brave, Firefox)'
         # The desktop app only talks to the native host next to the running app,
         # so the browsers are pointed at this development build.
         $regOk = $false
@@ -161,7 +161,8 @@ switch ($Mode) {
         if ($regOk) {
             Ok 'native host registered for the development build'
             Write-Host '    One-time step: open chrome://extensions (or edge://extensions), turn on Developer mode,'
-            Write-Host "    click 'Load unpacked' and choose: $Extension\dist"
+            Write-Host "    click 'Load unpacked' and choose: $Extension\dist\chrome"
+            Write-Host "    Firefox: about:debugging#/runtime/this-firefox -> Load Temporary Add-on -> $Extension\dist\firefox\manifest.json"
             Write-Host '    Then in Aegis Vault: Settings -> Allow the browser extension.'
         }
         Step 'Starting Aegis Vault (development build - the first build takes several minutes)'

@@ -15,7 +15,9 @@ for (const target of ['chrome', 'firefox']) verifyManifest(target);
 
 rmSync(build, { recursive: true, force: true });
 rmSync(dist, { recursive: true, force: true });
-execFileSync(join(root, 'node_modules', '.bin', 'tsc'), ['-p', join(root, 'tsconfig.json')], { stdio: 'inherit' });
+// Run TypeScript through node itself: node_modules/.bin/tsc is a shell script
+// that execFileSync cannot start on Windows.
+execFileSync(process.execPath, [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', join(root, 'tsconfig.json')], { stdio: 'inherit' });
 
 for (const target of ['chrome', 'firefox']) {
   const out = join(dist, target);
