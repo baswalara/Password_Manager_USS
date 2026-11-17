@@ -9,8 +9,8 @@ then follow the matching install section:
 
 | You are on | Installer file | Download |
 |------------|----------------|----------|
-| Linux (Ubuntu/Debian) | `Aegis Vault_1.0.0_amd64.deb` | **[Download for Linux](REPLACE-WITH-LINUX-GOOGLE-DRIVE-LINK)** |
-| Windows 10 / 11 | `Aegis Vault_1.0.0_x64-setup.exe` | **[Download for Windows](REPLACE-WITH-WINDOWS-GOOGLE-DRIVE-LINK)** |
+| Linux (Ubuntu/Debian) | `Aegis Vault_1.0.0_amd64.deb` | **[Download for Linux](https://drive.google.com/drive/folders/1AWx4LVOX6MnoerzYqcVPj4a7aI8yL_q8?usp=sharing)** |
+| Windows 10 / 11 | `Aegis Vault_1.0.0_x64-setup.exe` | **[Download for Windows](https://drive.google.com/drive/folders/1Z8WCNGYNeO1TugvG1XnKvLwViiuT9_Qp?usp=sharing)** |
 
 > On Google Drive, click **Download** (Drive may warn it "can't scan this file for viruses"
 > because it is a program — that is normal; click **Download anyway**). The file usually lands in
@@ -50,7 +50,7 @@ It covers **installing**, **finding your way around**, and **every feature in de
 ## 1. Install on Linux
 
 **Download:** get **`Aegis Vault_1.0.0_amd64.deb`** from the Linux link —
-**[Download for Linux](REPLACE-WITH-LINUX-GOOGLE-DRIVE-LINK)**. It lands in your **Downloads**
+**[Download for Linux](https://drive.google.com/drive/folders/1AWx4LVOX6MnoerzYqcVPj4a7aI8yL_q8?usp=sharing)**. It lands in your **Downloads**
 folder.
 
 ### Easiest: the terminal
@@ -94,7 +94,7 @@ Your vault file is **not** removed by uninstalling — see [section 16](#16-wher
 ## 2. Install on Windows
 
 **Download:** get **`Aegis Vault_1.0.0_x64-setup.exe`** from the Windows link —
-**[Download for Windows](REPLACE-WITH-WINDOWS-GOOGLE-DRIVE-LINK)**. It lands in your **Downloads**
+**[Download for Windows](https://drive.google.com/drive/folders/1Z8WCNGYNeO1TugvG1XnKvLwViiuT9_Qp?usp=sharing)**. It lands in your **Downloads**
 folder.
 
 1. **Double-click** `Aegis Vault_1.0.0_x64-setup.exe`.
