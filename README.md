@@ -96,7 +96,7 @@ sudo bash password-manager/scripts/harden-vm.sh --user <desktop user> --apply --
 
 # 4. As the desktop user: register the browser bridge for the installed app and build the extension
 password-manager/scripts/install-native-host.sh
-cd password-manager/apps/extension && npm ci && npm run build      # load apps/extension/dist in Chrome
+cd password-manager/apps/extension && npm ci && npm run build      # load apps/extension/dist/chrome in Chrome
 
 # 5. Start the installed app (never `./start.sh` or `npm run app:dev` on this machine)
 aegis-vault
@@ -153,7 +153,7 @@ Windows tests to run on a Windows PC before submission are listed under [Windows
 * **Auto-lock** on inactivity, sleep, screen lock, minimise; brute-force throttling with alerts
 * **Encrypted backup / restore / merge**, browser **CSV import** with plaintext warnings and safe deletion
 * Crash-safe saving, damaged-file recovery, rollback detection
-* Optional **Chrome / Edge / Chromium / Brave extension** that copies logins for the exact site you are on (Linux and Windows)
+* Optional **Chrome / Edge / Chromium / Brave / Firefox extension** that copies logins for the exact site you are on (Linux and Windows)
 * **Biometric / security-key unlock** only where hardware releases the key: Windows Hello, or a FIDO2 security key (experimental build). The master password is still required after every restart, every 72 h and after 3 failed attempts
 * Runs on **Linux and Windows** (macOS builds, with the gaps listed above)
 
@@ -377,7 +377,8 @@ a Mac).
 
 ## Browser extension (optional)
 
-Works with Chrome, Chromium and Brave on Linux, and Chrome, Edge, Brave and Chromium on Windows.
+Works with Chrome, Chromium, Brave and Firefox on Linux, and Chrome, Edge, Brave, Chromium and Firefox on Windows.
+On Linux, Firefox must be Mozilla's `.deb` / tarball build – the Snap and Flatpak builds cannot start native hosts.
 
 `./start.sh` / `start.bat` already build the extension **and** register the bridge for the
 development build they start. Only step 3 below (loading the extension once) is manual – Chrome
@@ -401,7 +402,9 @@ does not allow programs to install extensions.
    ```
 
 3. Open `chrome://extensions` (or `edge://extensions`) → enable **Developer mode** →
-   **Load unpacked** → choose `password-manager/apps/extension/dist`.
+   **Load unpacked** → choose `password-manager/apps/extension/dist/chrome`.
+   Firefox: `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** →
+   `password-manager/apps/extension/dist/firefox/manifest.json`.
 4. In Aegis Vault: **Settings → Allow the browser extension**.
 5. On a login page click the toolbar icon (or press **Alt+Shift+V**), approve the site in the
    desktop app once, and copy.
@@ -568,7 +571,7 @@ USS_Project/
     │   └── winsys/                audited Windows system calls (process ACL, named pipe, clocks)
     ├── apps/
     │   ├── desktop/               Tauri app: React UI (src/), Rust shell (src-tauri/), IPC isolation hook (isolation/)
-    │   └── extension/             Chrome MV3 extension (popup only)
+    │   └── extension/             Chrome + Firefox MV3 extension (popup + background worker, no content scripts)
     ├── tests/
     │   ├── security/              adversarial tests + fuzzers
     │   ├── integration/           user-flow tests

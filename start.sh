@@ -181,11 +181,11 @@ install_project() {
   npm_install "$DESKTOP"
   npm_install "$EXTENSION"
   (cd "$EXTENSION" && npm run --silent build)
-  ok "browser extension built: password-manager/apps/extension/dist"
+  ok "browser extension built: password-manager/apps/extension/dist/{chrome,firefox}"
 }
 
 # ---------------------------------------------------------------------------
-# 5. Browser extension bridge (Linux; Chrome, Chromium, Brave)
+# 5. Browser extension bridge (Linux; Chrome, Chromium, Brave, Firefox)
 # ---------------------------------------------------------------------------
 register_bridge() {
   local app="$1"
@@ -196,10 +196,11 @@ register_bridge() {
   if "$PM/scripts/install-native-host.sh" --app "$app" --quiet; then
     ok "native host registered for $app"
     echo "    One-time step in Chrome/Brave: open chrome://extensions, turn on Developer mode,"
-    echo "    click 'Load unpacked' and choose: $EXTENSION/dist"
+    echo "    click 'Load unpacked' and choose: $EXTENSION/dist/chrome"
+    echo "    Firefox: about:debugging#/runtime/this-firefox → Load Temporary Add-on → $EXTENSION/dist/firefox/manifest.json"
     echo "    Then in Aegis Vault: Settings → Allow the browser extension."
   else
-    echo "    (skipped – no Chrome, Chromium or Brave profile found; the app works without it)"
+    echo "    (skipped – browser bridge not registered; the app works without it)"
   fi
 }
 
